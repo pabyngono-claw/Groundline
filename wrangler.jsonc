@@ -19,6 +19,7 @@
       "migrations_dir": "migrations"
     }
   ],
+  "ai": { "binding": "AI" },
   "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "groundline-photos" }],
   "durable_objects": { "bindings": [{ "name": "JOB_ROOM", "class_name": "JobRoom" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["JobRoom"] }]

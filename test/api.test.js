@@ -34,36 +34,83 @@ const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now()
 const A = client(), B = client(), C = client();
 let job;
 
-test('sign up, sign in and session', async () => {
+async function invite(admin, body = {}) {
+  const r = await admin('/api/admin/invites', { method: 'POST', body });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  return r.data.link.split('#/invite/')[1];
+}
+
+test('first account becomes admin; everyone else needs an invitation', async () => {
   assert.equal((await A('/api/me')).status, 401);
+  assert.equal((await A('/api/setup')).data.needsAdmin, true);
   assert.equal((await A('/api/auth/signup', { method: 'POST', body: { email: 'x', name: 'A', password: 'password1' } })).status, 400);
   assert.equal((await A('/api/auth/signup', { method: 'POST', body: { email: 'ana@site.test', name: 'Ana', password: 'short' } })).status, 400);
   const r = await A('/api/auth/signup', { method: 'POST', body: { email: 'ana@site.test', name: 'Ana', password: 'password1' } });
-  assert.equal(r.status, 201); assert.equal(r.data.user.name, 'Ana'); assert.equal(r.data.user.pw_hash, undefined);
-  assert.equal((await A('/api/auth/signup', { method: 'POST', body: { email: 'ANA@site.test', name: 'Ana2', password: 'password1' } })).status, 409);
-  assert.equal((await A('/api/me')).data.user.email, 'ana@site.test');
+  assert.equal(r.status, 201); assert.equal(r.data.user.role, 'admin'); assert.equal(r.data.user.pw_hash, undefined);
+  assert.equal((await A('/api/setup')).data.needsAdmin, false);
+  const open = await B('/api/auth/signup', { method: 'POST', body: { email: 'marco@site.test', name: 'Marco', password: 'password2' } });
+  assert.equal(open.status, 403);
   assert.equal((await B('/api/auth/login', { method: 'POST', body: { email: 'ana@site.test', password: 'wrongpass' } })).status, 401);
   assert.equal((await B('/api/auth/login', { method: 'POST', body: { email: 'ana@site.test', password: 'password1' } })).status, 200);
   await B('/api/auth/logout', { method: 'POST' });
-  await B('/api/auth/signup', { method: 'POST', body: { email: 'marco@site.test', name: 'Marco', password: 'password2' } });
-  await C('/api/auth/signup', { method: 'POST', body: { email: 'out@site.test', name: 'Outsider', password: 'password3' } });
   const forged = await fetch(`${base}/api/me`, { headers: { cookie: 'gl_session=' + A.cookie().split('=')[1].slice(0, -2) + 'xx' } });
   assert.equal(forged.status, 401);
 });
 
-test('create and join jobs, members only', async () => {
+test('admin creates projects and invites people into them', async () => {
   assert.equal((await A('/api/jobs', { method: 'POST', body: { name: '' } })).status, 400);
   const r = await A('/api/jobs', { method: 'POST', body: { name: 'Riverside Medical', address: '12 River Rd' } });
-  assert.equal(r.status, 201); job = r.data.job; assert.match(job.invite_code, /^[A-Z0-9]{6}$/);
-  assert.equal((await B(`/api/jobs/${job.id}`)).status, 404);
-  assert.equal((await B('/api/jobs/join', { method: 'POST', body: { code: 'NOPE00' } })).status, 404);
-  assert.equal((await B('/api/jobs/join', { method: 'POST', body: { code: job.invite_code.toLowerCase() } })).status, 200);
-  const d = (await B(`/api/jobs/${job.id}`)).data;
-  assert.equal(d.members.length, 2); assert.equal(d.role, 'member');
+  assert.equal(r.status, 201); job = r.data.job;
+  const other = (await A('/api/jobs', { method: 'POST', body: { name: 'Oak Street' } })).data.job;
+
+  const tok = await invite(A, { email: 'marco@site.test', name: 'Marco', jobIds: [job.id, 99999] });
+  const look = await B(`/api/invites/${tok}`);
+  assert.equal(look.status, 200); assert.equal(look.data.invite.email, 'marco@site.test'); assert.equal(look.data.invite.invitedBy, 'Ana');
+  assert.equal((await B('/api/auth/signup', { method: 'POST', body: { email: 'other@site.test', name: 'M', password: 'password2', invite: tok } })).status, 400);
+  const s = await B('/api/auth/signup', { method: 'POST', body: { email: 'marco@site.test', name: 'Marco', password: 'password2', invite: tok } });
+  assert.equal(s.status, 201); assert.equal(s.data.user.role, 'member');
+  assert.equal((await C(`/api/invites/${tok}`)).status, 410);
+  assert.equal((await C('/api/auth/signup', { method: 'POST', body: { email: 'x@site.test', name: 'X', password: 'password3', invite: tok } })).status, 410);
+
+  // An invite with no email works for any address; a cancelled one doesn't.
+  const dead = await invite(A, {});
+  const list = (await A('/api/admin/invites')).data.invites;
+  assert.equal((await A(`/api/admin/invites/${list[0].id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await C(`/api/invites/${dead}`)).status, 410);
+  const ctok = await invite(A, { name: 'Outsider' });
+  assert.equal((await C('/api/auth/signup', { method: 'POST', body: { email: 'out@site.test', name: 'Outsider', password: 'password3', invite: ctok } })).status, 201);
+  assert.equal((await A('/api/admin/invites', { method: 'POST', body: { email: 'out@site.test' } })).status, 409);
+
+  // Members only see their projects and can't use admin features.
   assert.equal((await B('/api/jobs')).data.jobs.length, 1);
   assert.equal((await C('/api/jobs')).data.jobs.length, 0);
-  const sys = (await A(`/api/jobs/${job.id}/messages`)).data.messages.at(-1);
-  assert.equal(sys.kind, 'system'); assert.equal(sys.body, 'Marco joined the job.');
+  assert.equal((await A('/api/jobs')).data.jobs.length, 2);
+  assert.equal((await B(`/api/jobs/${other.id}`)).status, 404);
+  assert.equal((await B('/api/jobs', { method: 'POST', body: { name: 'Mine' } })).status, 403);
+  assert.equal((await B('/api/admin/invites', { method: 'POST', body: {} })).status, 403);
+  assert.equal((await B('/api/admin/reports')).status, 403);
+  const d = (await B(`/api/jobs/${job.id}`)).data;
+  assert.equal(d.members.length, 2);
+  const msgs = (await A(`/api/jobs/${job.id}/messages`)).data.messages;
+  assert.equal(msgs.at(-1).kind, 'system'); assert.equal(msgs.at(-1).body, 'Marco joined the project.');
+});
+
+test('admin adds and removes people on a project, and can turn accounts off', async () => {
+  const users = (await A('/api/admin/users')).data.users;
+  const cid = users.find((u) => u.email === 'out@site.test').id;
+  const bid = users.find((u) => u.email === 'marco@site.test').id;
+  assert.equal((await B(`/api/jobs/${job.id}/members`, { method: 'POST', body: { userId: cid } })).status, 403);
+  const add = await A(`/api/jobs/${job.id}/members`, { method: 'POST', body: { userId: cid } });
+  assert.equal(add.data.added.length, 1);
+  assert.equal((await C('/api/jobs')).data.jobs.length, 1);
+  assert.equal((await A(`/api/jobs/${job.id}/members/${cid}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await C(`/api/jobs/${job.id}`)).status, 404);
+  assert.equal((await A(`/api/admin/users/${users.find((u) => u.role === 'admin').id}`, { method: 'PATCH', body: { disabled: true } })).status, 400);
+  assert.equal((await A(`/api/admin/users/${cid}`, { method: 'PATCH', body: { disabled: true } })).data.user.disabled, true);
+  assert.equal((await C('/api/me')).status, 401);
+  assert.equal((await A(`/api/admin/users/${cid}`, { method: 'PATCH', body: { disabled: false } })).data.user.disabled, false);
+  assert.equal((await C('/api/me')).status, 200);
+  assert.ok(bid);
 });
 
 test('live updates reach members, not outsiders', async () => {
@@ -110,6 +157,87 @@ test('photos keep their location from EXIF, else from the phone', async () => {
   const img = await B(e.data.message.photo.url);
   assert.equal(img.status, 200); assert.match(img.type, /image\/jpeg/); assert.equal(img.bytes.byteLength, fixture('gps.jpg').length);
   assert.equal((await C(e.data.message.photo.url)).status, 404);
+});
+
+let rebar, cement;
+test('admin manages the supplies catalog, with images and a CSV import', async () => {
+  assert.equal((await B('/api/admin/supplies', { method: 'POST', body: { name: 'X', reference: 'X1' } })).status, 403);
+  assert.equal((await A('/api/admin/supplies', { method: 'POST', body: { name: 'No ref' } })).status, 400);
+  const r = await A('/api/admin/supplies', { method: 'POST', body: { name: 'Rebar #4, 20 ft', reference: 'RB-04', category: 'Steel', unit: 'bar', supplier: 'Acme Steel', price: '12.50', description: 'Grade 60 deformed bar' } });
+  assert.equal(r.status, 201); rebar = r.data.supply; assert.equal(rebar.price, 12.5);
+  assert.equal((await A('/api/admin/supplies', { method: 'POST', body: { name: 'Dup', reference: 'rb-04' } })).status, 409);
+  const fd = new FormData(); fd.append('image', new Blob([fixture('gps.jpg')], { type: 'image/jpeg' }), 'rebar.jpg');
+  const img = await A(`/api/admin/supplies/${rebar.id}/images`, { method: 'POST', form: fd });
+  assert.equal(img.status, 201);
+  const csv = 'Name;Reference;Category;Unit;Price;Description\n"Portland cement, 94 lb";CEM-94;Concrete;bag;14.2;Type I/II\nRebar #4 updated;RB-04;Steel;bar;13;Grade 60\n;NO-NAME;;;;\nTie wire;TW-16;Steel;roll;abc;\n';
+  const imp = await A('/api/admin/supplies/import', { method: 'POST', body: { csv } });
+  assert.equal(imp.status, 200, JSON.stringify(imp.data));
+  assert.equal(imp.data.created, 1); assert.equal(imp.data.updated, 1); assert.equal(imp.data.errors.length, 2);
+  assert.deepEqual(imp.data.errors.map((e) => e.row), [4, 5]);
+  const all = (await A('/api/admin/supplies')).data.supplies;
+  assert.equal(all.length, 2);
+  cement = all.find((x) => x.reference === 'CEM-94');
+  assert.equal(all.find((x) => x.reference === 'RB-04').name, 'Rebar #4 updated');
+  assert.equal(all.find((x) => x.reference === 'RB-04').images.length, 1);
+});
+
+test('only people on a project can search supplies, by name, reference or photo', async () => {
+  const s1 = await B(`/api/jobs/${job.id}/supplies?q=cement`);
+  assert.equal(s1.status, 200); assert.deepEqual(s1.data.supplies.map((x) => x.reference), ['CEM-94']);
+  assert.equal((await B(`/api/jobs/${job.id}/supplies?q=rb-04`)).data.supplies[0].reference, 'RB-04');
+  assert.equal((await B(`/api/jobs/${job.id}/supplies?q=steel%20grade`)).data.supplies.length, 1);
+  assert.equal((await B(`/api/jobs/${job.id}/supplies?q=plywood`)).data.supplies.length, 0);
+  assert.equal((await B(`/api/jobs/${job.id}/supplies`)).data.supplies.length, 2);
+  assert.equal((await C(`/api/jobs/${job.id}/supplies?q=cement`)).status, 404);
+  const imgUrl = (await B(`/api/jobs/${job.id}/supplies?q=rb-04`)).data.supplies[0].images[0].url;
+  assert.equal((await B(imgUrl)).status, 200);
+  assert.equal((await C(imgUrl)).status, 404, 'people on no project cannot see supply images');
+  assert.equal((await C(`/api/supplies/${rebar.id}`)).status, 404);
+  const fd = new FormData(); fd.append('photo', new Blob([fixture('plain.jpg')], { type: 'image/jpeg' }), 'q.jpg');
+  const ps = await B(`/api/jobs/${job.id}/supplies/photo-search`, { method: 'POST', form: fd });
+  assert.equal(ps.status, 503, 'photo search reports that AI is off in local tests');
+  // Turned-off supplies disappear from search.
+  await A(`/api/admin/supplies/${cement.id}`, { method: 'PATCH', body: { active: false } });
+  assert.equal((await B(`/api/jobs/${job.id}/supplies?q=cement`)).data.supplies.length, 0);
+  await A(`/api/admin/supplies/${cement.id}`, { method: 'PATCH', body: { active: true } });
+});
+
+let order;
+test('members order supplies and the admin approves or rejects', async () => {
+  const lb = await live(B, job.id);
+  assert.equal((await B(`/api/jobs/${job.id}/orders`, { method: 'POST', body: { items: [] } })).status, 400);
+  assert.equal((await B(`/api/jobs/${job.id}/orders`, { method: 'POST', body: { items: [{ supplyId: rebar.id, quantity: 0 }] } })).status, 400);
+  assert.equal((await C(`/api/jobs/${job.id}/orders`, { method: 'POST', body: { items: [{ supplyId: rebar.id, quantity: 1 }] } })).status, 404);
+  const o = await B(`/api/jobs/${job.id}/orders`, { method: 'POST', body: { items: [{ supplyId: rebar.id, quantity: 40 }, { supplyId: cement.id, quantity: 12 }], note: 'For level 3 slab', neededBy: '2026-12-20' } });
+  assert.equal(o.status, 201); order = o.data.order;
+  assert.equal(order.status, 'pending'); assert.equal(order.items.length, 2); assert.equal(order.neededBy, '2026-12-20');
+  const note = await until(() => lb.inbox.find((e) => e.type === 'message' && /ordered/.test(e.message.body)));
+  assert.match(note.message.body, /Marco ordered 40 bar Rebar #4 updated, 12 bag Portland cement, 94 lb \(order \d+\)/);
+  assert.equal((await B(`/api/orders/${order.id}/decision`, { method: 'POST', body: { decision: 'approve' } })).status, 403);
+  assert.equal((await A(`/api/orders/${order.id}/decision`, { method: 'POST', body: { decision: 'reject' } })).status, 400, 'rejecting needs a reason');
+  const ok = await A(`/api/orders/${order.id}/decision`, { method: 'POST', body: { decision: 'approve', note: 'Delivery Tuesday' } });
+  assert.equal(ok.data.order.status, 'approved'); assert.equal(ok.data.order.decidedBy, 'Ana');
+  assert.equal((await A(`/api/orders/${order.id}/decision`, { method: 'POST', body: { decision: 'reject', note: 'x' } })).status, 409);
+  assert.equal((await B(`/api/orders/${order.id}/cancel`, { method: 'POST' })).status, 409);
+  const o2 = (await B(`/api/jobs/${job.id}/orders`, { method: 'POST', body: { items: [{ supplyId: cement.id, quantity: 5 }] } })).data.order;
+  assert.equal((await A(`/api/orders/${o2.id}/decision`, { method: 'POST', body: { decision: 'reject', note: 'Use stock on site' } })).data.order.status, 'rejected');
+  const o3 = (await B(`/api/jobs/${job.id}/orders`, { method: 'POST', body: { items: [{ supplyId: cement.id, quantity: 2 }] } })).data.order;
+  assert.equal((await B(`/api/orders/${o3.id}/cancel`, { method: 'POST' })).data.order.status, 'cancelled');
+  const mine = (await B('/api/orders')).data.orders; assert.equal(mine.length, 3);
+  assert.equal((await C('/api/orders')).data.orders.length, 0);
+  assert.equal((await A('/api/orders?status=approved')).data.orders.length, 1);
+  assert.equal((await B(`/api/jobs/${job.id}/orders`)).data.orders.length, 3);
+  lb.ws.close();
+});
+
+test('admin reports cover users, projects, supplies and orders', async () => {
+  const r = (await A('/api/admin/reports')).data;
+  assert.equal(r.totals.users_active, 3); assert.equal(r.totals.admins, 1); assert.equal(r.totals.projects, 2);
+  assert.equal(r.totals.supplies, 2); assert.equal(r.totals.orders, 3); assert.equal(r.totals.orders_approved, 1); assert.equal(r.totals.orders_rejected, 1);
+  const marco = r.users.find((u) => u.name === 'Marco'); assert.equal(marco.orders, 3); assert.equal(marco.projects, 1);
+  const rm = r.projects.find((p) => p.name === 'Riverside Medical'); assert.equal(rm.orders, 3); assert.equal(rm.members, 2);
+  const cem = r.supplies.find((x) => x.reference === 'CEM-94'); assert.equal(cem.qty_ordered, 17); assert.equal(cem.qty_approved, 12); assert.equal(cem.orders, 2);
+  assert.equal(r.months[0].orders, 3);
 });
 
 test('sign-in is rate limited after repeated failures', async () => {

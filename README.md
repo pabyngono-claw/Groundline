@@ -1,6 +1,6 @@
 # Groundline
 
-The job site app for crews, foremen and subcontractors. This is the core app: sign-in, jobs, live job chat, and photos stored with their locations.
+The job site app for crews, foremen and subcontractors: projects with live chat and located photos, a supplies catalog, supply orders with admin approval, and admin reports.
 
 It runs on Cloudflare:
 
@@ -9,16 +9,28 @@ It runs on Cloudflare:
 | App and API | Workers, with the app files served as static assets |
 | Database | D1 |
 | Photos | R2 |
-| Live chat | One Durable Object per job, holding the job's WebSockets |
+| Live chat | One Durable Object per project, holding the project's WebSockets |
+| Search by photo | Workers AI (vision model describes the photo) |
 
 ## What works
 
-- Create an account and sign in (PBKDF2-hashed passwords, signed session cookie).
-- Create a job and get a 6-character invite code, or join a job with a code.
-- Live job chat: messages are sent over HTTP, saved in D1, and pushed to everyone on the job over a WebSocket. Shows when someone is typing and fills any gap after a reconnect.
-- Photos in the chat. The location comes from the photo's GPS data, or from the phone's location when the photo has none.
-- A photo map per job.
-- Only members of a job can read its messages, photos and live feed.
+**Accounts and people**
+- The first account created becomes the admin. After that, sign-up is by invitation only.
+- Admins create invitation links (optionally for a specific email, as admin, and straight into chosen projects) and share them by WhatsApp, email or copy and paste. Links work once and expire after 14 days, and can be cancelled.
+- Admins add and remove people on projects, make other admins, and turn accounts off.
+
+**Projects**
+- Live chat: messages are saved in D1 and pushed over a WebSocket, with typing and catch-up after a reconnect.
+- Photos with their location, from the photo's GPS data or the phone, and a photo map.
+- Only people on a project (and admins) can open it.
+
+**Supplies and orders**
+- Admins add supplies with a name, reference, details, category, unit, supplier, price and up to 8 images, or import a CSV list (matched on reference, so re-importing updates).
+- People on a project search supplies by name or reference, or by photo: Workers AI describes the photo and the words are matched against the catalog and the descriptions of supply images.
+- People on a project order supplies. Admins approve or reject (with a reason). Each step is posted in the project chat.
+
+**Reports (admins)**
+- Totals, plus tables of people, projects, supplies and orders by month, each downloadable as CSV.
 
 ## Run it on your computer
 
@@ -29,7 +41,7 @@ npm install
 echo "JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" > .dev.vars
 npm run db:migrate:local
 npm run dev                # http://localhost:8787
-npm test                   # starts a local Worker and runs the API and live-chat tests
+npm test                   # starts a local Worker and runs the API tests (search by photo is off locally)
 ```
 
 ## Deploy
@@ -43,7 +55,11 @@ On the first run the workflow creates the `groundline` D1 database, the `groundl
 
 ## Layout
 
-- `src/worker.js`: API routes, sign-in, uploads.
+- `src/worker.js`: entry point, sign-in, projects, chat and site photos.
+- `src/admin.js`: invitations, people, project members, reports.
+- `src/supplies.js`: supplies catalog, CSV import, search by text and photo.
+- `src/orders.js`: orders and approvals.
+- `src/core.js`, `src/http.js`: shared helpers.
 - `src/auth.js`: password hashing and session tokens (Web Crypto).
 - `src/room.js`: the `JobRoom` Durable Object for live updates.
 - `migrations/`: D1 schema.
@@ -52,6 +68,6 @@ On the first run the workflow creates the `groundline` D1 database, the `groundl
 
 ## Not built yet
 
-Tasks, plans with pins, offline capture, push notifications, translation, voice reports, the WhatsApp and SMS bridge, budgets, integrations, billing and native apps.
+Email sending from the app (invites open your own email app for now), tasks, plans with pins, offline capture, push notifications, translation, voice reports, the WhatsApp and SMS bridge, budgets, integrations, billing and native apps.
 
 Map tiles come from OpenStreetMap, which is fine for testing. Switch to a paid tile provider (MapTiler or Mapbox) before real use.

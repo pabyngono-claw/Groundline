@@ -2,17 +2,26 @@
 (() => {
 'use strict';
 const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+// For writes after an await: the person may have moved to another screen, so the element can be gone.
+const $h = s => $(s) || document.createElement('div');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const view = $('#view'), top = $('#top'), compose = $('#compose'), msgInput = $('#msg'), photoInput = $('#photo');
+const view = $('#view'), top = $('#top'), compose = $('#compose'), nav = $('#nav'), msgInput = $('#msg'), photoInput = $('#photo');
 const COLORS = ['#2f5d7c', '#8a5a2b', '#4b5563', '#7a3e65', '#2e6b5e', '#a3471f'];
 const color = id => COLORS[id % COLORS.length];
 const initials = n => esc(String(n).split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase());
-const time = iso => { const d = new Date(iso); const today = new Date().toDateString() === d.toDateString();
+const time = iso => { if (!iso) return ''; const d = new Date(iso); const today = new Date().toDateString() === d.toDateString();
   return today ? d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
+const day = iso => iso ? new Date(iso.length === 10 ? iso + 'T12:00:00' : iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+const money = n => n == null ? '' : n.toLocaleString([], { style: 'currency', currency: 'USD' });
+const qty = n => Number(n).toLocaleString([], { maximumFractionDigits: 3 });
+const STATUS = { pending: 'Waiting for approval', approved: 'Approved', rejected: 'Rejected', cancelled: 'Cancelled', used: 'Used', expired: 'Expired', revoked: 'Cancelled' };
 
 let me = null, live = null, jobs = [], cur = null, map = null, typingTimer = null, lastTyping = 0;
+const carts = {}; // project id -> Map(supplyId -> { supply, quantity })
+const isAdmin = () => me && me.role === 'admin';
 
-function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2600); }
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('on'), 2800); }
 
 async function api(path, opts = {}) {
   const o = { credentials: 'same-origin', ...opts, headers: { ...(opts.headers || {}) } };
@@ -20,94 +29,59 @@ async function api(path, opts = {}) {
   let res;
   try { res = await fetch(path, o); } catch { throw new Error('No connection. Check your signal and try again.'); }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !path.startsWith('/api/auth')) { me = null; go('#/signin'); throw new Error(data.error || 'Please sign in.'); }
+  if (res.status === 401 && !path.startsWith('/api/auth')) { me = null; closeLive(); go('#/signin'); throw new Error(data.error || 'Please sign in.'); }
   if (!res.ok) throw new Error(data.error || 'Something went wrong.');
   return data;
 }
-
 function go(h) { if (location.hash === h) route(); else location.hash = h; }
 
-// Live updates: one WebSocket for the open job. Messages are sent over HTTP and arrive here for everyone.
+// ---------- live updates for the open project ----------
 function closeLive() { if (live) { live.closed = true; clearInterval(live.ping); clearTimeout(live.retry); try { live.ws.close(1000); } catch {} live = null; } }
 function openLive(jobId, attempt = 0) {
   closeLive();
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/jobs/${jobId}/live`);
-  const me_ = live = { ws, jobId, closed: false };
-  ws.onopen = () => {
-    me_.ping = setInterval(() => { try { ws.send('{"type":"ping"}'); } catch {} }, 30000);
-    if (attempt > 0) catchUp(jobId);
-  };
-  ws.onmessage = (e) => {
+  const L = live = { ws, jobId, closed: false };
+  ws.onopen = () => { L.ping = setInterval(() => { try { ws.send('{"type":"ping"}'); } catch {} }, 30000); if (attempt > 0) catchUp(jobId); };
+  ws.onmessage = e => {
     let d; try { d = JSON.parse(e.data); } catch { return; }
     if (!cur || cur.id !== jobId) return;
-    if (d.type === 'message') { addMessage(d.message, true); if (map && d.message.photo && d.message.photo.lat != null) addMarker(d.message.photo, d.message.body, d.message.user.name, true); }
-    if (d.type === 'typing') {
-      const el = $('#typing'); if (!el) return;
-      el.textContent = `${d.name} is typing`; clearTimeout(typingTimer); typingTimer = setTimeout(() => { el.textContent = ''; }, 3000);
+    if (d.type === 'message') {
+      addMessage(d.message, true);
+      if (map && d.message.photo && d.message.photo.lat != null) addMarker(d.message.photo, d.message.body, d.message.user.name, true);
+      if (d.message.kind === 'system' && /order \d+/.test(d.message.body) && cur.tab === 'orders') renderOrdersTab();
     }
+    if (d.type === 'typing') { const el = $('#typing'); if (!el) return; el.textContent = `${d.name} is typing`; clearTimeout(typingTimer); typingTimer = setTimeout(() => { el.textContent = ''; }, 3000); }
   };
-  ws.onclose = (e) => {
-    clearInterval(me_.ping);
-    if (me_.closed || live !== me_) return;
-    if (e.code === 4403) { toast('You were removed from this job.'); go('#/jobs'); return; }
-    me_.retry = setTimeout(() => { if (cur && cur.id === jobId) openLive(jobId, attempt + 1); }, Math.min(30000, 1000 * 2 ** attempt));
+  ws.onclose = e => {
+    clearInterval(L.ping);
+    if (L.closed || live !== L) return;
+    if (e.code === 4403) { toast('You were removed from this project.'); go('#/projects'); return; }
+    L.retry = setTimeout(() => { if (cur && cur.id === jobId) openLive(jobId, attempt + 1); }, Math.min(30000, 1000 * 2 ** attempt));
   };
 }
 async function catchUp(jobId) {
-  const ids = [...document.querySelectorAll('#msgs [data-id]')].map(x => Number(x.dataset.id));
-  const after = ids.length ? Math.max(...ids) : 0;
-  try { const { messages } = await api(`/api/jobs/${jobId}/messages?after=${after}&limit=100`); messages.forEach(m => addMessage(m, true)); } catch {}
+  const ids = $$('#msgs [data-id]').map(x => Number(x.dataset.id));
+  try { const { messages } = await api(`/api/jobs/${jobId}/messages?after=${ids.length ? Math.max(...ids) : 0}&limit=100`); messages.forEach(m => addMessage(m, true)); } catch {}
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && cur && (!live || live.ws.readyState > 1)) openLive(cur.id, 1); });
 
-// ---------- screens ----------
-function setTop(html) { top.innerHTML = html; }
-const brandTop = (title, right = '') => setTop(`<img class="logo" src="/icon.svg" alt=""><h1>${esc(title)}</h1>${right}`);
-
-function renderAuth(mode) {
-  cur = null; compose.hidden = true; closeLive(); brandTop('Groundline');
-  const up = mode === 'signup';
-  view.innerHTML = `<div class="auth"><h2>${up ? 'Create your account' : 'Sign in'}</h2>
-    <p>${up ? 'Free for your first job. Invite your whole crew.' : 'Welcome back to the job site.'}</p>
-    <form id="af" novalidate>
-      ${up ? '<label class="f" for="nm">Your name</label><input class="in" id="nm" autocomplete="name" required maxlength="80">' : ''}
-      <label class="f" for="em">Email</label><input class="in" id="em" type="email" autocomplete="email" required inputmode="email">
-      <label class="f" for="pw">Password</label><input class="in" id="pw" type="password" autocomplete="${up ? 'new-password' : 'current-password'}" required minlength="8">
-      <div class="err" id="ae" role="alert"></div>
-      <button class="btn" type="submit">${up ? 'Create account' : 'Sign in'}</button>
-    </form>
-    <button class="link" id="sw">${up ? 'I already have an account' : 'New here? Create an account'}</button></div>`;
-  $('#sw').onclick = () => go(up ? '#/signin' : '#/signup');
-  $('#af').onsubmit = async e => {
-    e.preventDefault(); const b = e.submitter || $('#af .btn'); b.disabled = true; $('#ae').textContent = '';
-    try {
-      const body = { email: $('#em').value, password: $('#pw').value }; if (up) body.name = $('#nm').value;
-      me = (await api(up ? '/api/auth/signup' : '/api/auth/login', { method: 'POST', body })).user;
-      go('#/jobs');
-    } catch (err) { $('#ae').textContent = err.message; } finally { b.disabled = false; }
-  };
-  (up ? $('#nm') : $('#em')).focus();
+// ---------- layout helpers ----------
+const ICON = {
+  projects: '<path d="M3 21h18v-2H3zM5 17h3V9H5zm5.5 0h3V5h-3zm5.5 0h3v-6h-3z"/>',
+  orders: '<path d="M7 18a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm10 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM5.2 4H2v2h2l3.6 7.6-1.4 2.4c-.6 1.1.2 2 1.2 2H19v-2H7.4l1.1-2h7.4c.8 0 1.4-.4 1.7-1L21 6H6.2z"/>',
+  supplies: '<path d="M20 7 12 3 4 7v10l8 4 8-4zm-8 11.8L6 16V9.2l6 3zm1-8.4L7.2 7.5 12 5.1l4.8 2.4z"/>',
+  people: '<path d="M16 11a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm-8 0a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/>',
+  reports: '<path d="M5 9h3v10H5zm5.5-4h3v14h-3zM16 13h3v6h-3z"/>',
+};
+function showNav(active, pending = 0) {
+  const items = [['projects', 'Projects'], ['orders', isAdmin() ? 'Approvals' : 'Orders']];
+  if (isAdmin()) items.push(['supplies', 'Supplies'], ['people', 'People'], ['reports', 'Reports']);
+  const href = k => k === 'projects' || k === 'orders' ? `#/${k}` : `#/admin/${k}`;
+  nav.innerHTML = items.map(([k, label]) => `<a href="${href(k)}" ${k === active ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICON[k]}</svg>${label}${k === 'orders' && pending ? `<span class="dot">${pending}</span>` : ''}</a>`).join('');
+  nav.hidden = false;
 }
-
-async function renderJobs() {
-  cur = null; map = null; compose.hidden = true; closeLive();
-  brandTop('Your jobs', `<button class="chip" id="out">Sign out</button>`);
-  $('#out').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => {}); me = null; closeLive(); go('#/signin'); };
-  view.innerHTML = '<div class="pad"><p class="empty">Loading jobs</p></div>';
-  try { jobs = (await api('/api/jobs')).jobs; } catch (e) { view.innerHTML = `<div class="pad err">${esc(e.message)}</div>`; return; }
-  view.innerHTML = `<div class="pad">
-    ${jobs.length ? jobs.map(j => `<button class="card job" data-job="${j.id}"><div class="av" style="background:${color(j.id)}">${initials(j.name)}</div>
-      <div><h3>${esc(j.name)}</h3><p>${j.last_at ? esc(j.last_kind === 'photo' && !j.last_body ? 'Photo' : j.last_body) : esc(j.address || 'No messages yet')}</p></div></button>`).join('')
-      : `<div class="empty"><h2 style="font-size:28px;color:var(--ink)">No jobs yet</h2><p>Create your first job, or join one with the invite code your foreman sent you.</p></div>`}
-    <div class="row2"><button class="btn" id="nj">New job</button><button class="btn alt" id="jj">Join with code</button></div></div>`;
-  view.querySelectorAll('[data-job]').forEach(b => b.onclick = () => go(`#/job/${b.dataset.job}/chat`));
-  $('#nj').onclick = () => sheet(`<h2>New job</h2><form id="sf"><label class="f" for="jn">Job name</label><input class="in" id="jn" required maxlength="120" placeholder="Riverside Medical, level 3">
-    <label class="f" for="ja">Address (optional)</label><input class="in" id="ja" maxlength="200"><div class="err" id="se" role="alert"></div><button class="btn" type="submit">Create job</button></form>`,
-    async () => { const { job } = await api('/api/jobs', { method: 'POST', body: { name: $('#jn').value, address: $('#ja').value } }); go(`#/job/${job.id}/chat`); });
-  $('#jj').onclick = () => sheet(`<h2>Join a job</h2><form id="sf"><label class="f" for="jc">Invite code</label><input class="in" id="jc" required maxlength="12" autocapitalize="characters" autocomplete="off" placeholder="6 letters and numbers">
-    <div class="err" id="se" role="alert"></div><button class="btn" type="submit">Join</button></form>`,
-    async () => { const { job } = await api('/api/jobs/join', { method: 'POST', body: { code: $('#jc').value } }); go(`#/job/${job.id}/chat`); });
-}
+const brandTop = (title, right = '') => { top.innerHTML = `<img class="logo" src="/icon.svg" alt=""><h1>${esc(title)}</h1>${right}`; };
+function screen(navKey, title, right) { cur = null; map = null; closeLive(); compose.hidden = true; brandTop(title, right); if (navKey) showNav(navKey); else nav.hidden = true; }
 
 function sheet(html, onSubmit) {
   const s = document.createElement('div'); s.className = 'sheet'; s.setAttribute('role', 'dialog'); s.setAttribute('aria-modal', 'true');
@@ -117,45 +91,131 @@ function sheet(html, onSubmit) {
   const k = e => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', k);
   s.addEventListener('click', e => { if (e.target === s || e.target.closest('[data-x]')) close(); });
-  const f = $('#sf', s);
-  if (f) f.onsubmit = async e => { e.preventDefault(); const b = $('button[type=submit]', f); b.disabled = true;
-    try { await onSubmit(); close(); } catch (err) { $('#se', s).textContent = err.message; } finally { b.disabled = false; } };
-  ($('input', s) || $('button', s)).focus();
+  s.close = close;
+  const f = $('form.sf', s);
+  if (f && onSubmit) f.onsubmit = async e => {
+    e.preventDefault(); const b = $('button[type=submit]', f); b.disabled = true; const err = $('.err', f); if (err) err.textContent = '';
+    try { if ((await onSubmit(s)) !== false) close(); } catch (er) { if (err) err.textContent = er.message; else toast(er.message); } finally { b.disabled = false; }
+  };
+  ($('input:not([type=hidden]):not([readonly]), select, textarea', s) || $('button', s)).focus();
   return s;
 }
+function downloadCsv(name, rows) {
+  const cell = v => { const t = v == null ? '' : String(v); return /[",\n;]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const blob = new Blob(['﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+const copy = text => navigator.clipboard?.writeText(text).then(() => toast('Copied'), () => toast('Copy failed. Select the text instead.'));
 
-async function renderJob(id, tab) {
+// ---------- sign-in, first admin, invitations ----------
+async function renderAuth(mode, token) {
+  screen(null, 'Groundline');
+  let setup = { needsAdmin: false }, inv = null, err = '';
+  try { setup = await api('/api/setup'); } catch {}
+  if (mode === 'invite') { try { inv = (await api(`/api/invites/${encodeURIComponent(token)}`)).invite; } catch (e) { err = e.message; } }
+  if (mode === 'signup' && !setup.needsAdmin) mode = 'signin';
+  if (mode === 'signin' && setup.needsAdmin) mode = 'signup';
+  const up = mode !== 'signin';
+  const title = mode === 'invite' ? (inv ? 'Join Groundline' : 'Invitation not valid') : up ? 'Create the admin account' : 'Sign in';
+  const lede = mode === 'invite' ? (inv ? `${esc(inv.invitedBy)} invited you${inv.role === 'admin' ? ' as an admin' : ''}. Create your account to get started.` : esc(err))
+    : up ? 'This is the first account, so it will be the admin. You can invite everyone else afterwards.' : 'Welcome back to the job site.';
+  view.innerHTML = `<div class="auth"><h2>${title}</h2><p>${lede}</p>
+    ${mode === 'invite' && !inv ? '<a class="btn alt" href="#/signin">Go to sign in</a>' : `<form id="af" novalidate>
+      ${up ? `<label class="f" for="nm">Your name</label><input class="in" id="nm" autocomplete="name" required maxlength="80" value="${esc(inv?.name)}">` : ''}
+      <label class="f" for="em">Email</label><input class="in" id="em" type="email" autocomplete="email" required inputmode="email" value="${esc(inv?.email)}" ${inv?.email ? 'readonly' : ''}>
+      <label class="f" for="pw">Password</label><input class="in" id="pw" type="password" autocomplete="${up ? 'new-password' : 'current-password'}" required minlength="8">
+      ${up ? '<p class="muted" style="margin:6px 0 0">At least 8 characters.</p>' : ''}
+      <div class="err" id="ae" role="alert"></div>
+      <button class="btn" type="submit">${up ? 'Create account' : 'Sign in'}</button>
+    </form>
+    ${mode === 'signin' ? '<p class="muted" style="margin-top:16px">New here? Ask your admin for an invitation link.</p>' : mode === 'invite' ? '<a class="link" href="#/signin">I already have an account</a>' : ''}`}</div>`;
+  const f = $('#af'); if (!f) return;
+  f.onsubmit = async e => {
+    e.preventDefault(); const b = $('#af .btn'); b.disabled = true; $('#ae').textContent = '';
+    try {
+      const body = { email: $('#em').value, password: $('#pw').value };
+      if (up) body.name = $('#nm').value;
+      if (mode === 'invite') body.invite = token;
+      me = (await api(up ? '/api/auth/signup' : '/api/auth/login', { method: 'POST', body })).user;
+      go('#/projects');
+    } catch (er) { $('#ae').textContent = er.message; } finally { b.disabled = false; }
+  };
+  (up && !inv?.name ? $('#nm') : inv?.email ? $('#pw') : $('#em')).focus();
+}
+
+// ---------- projects list ----------
+async function renderProjects() {
+  screen('projects', 'Projects', `<button class="chip" id="out">Sign out</button>`);
+  $('#out').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => {}); me = null; go('#/signin'); };
+  view.innerHTML = '<div class="pad"><p class="empty">Loading projects</p></div>';
+  try { jobs = (await api('/api/jobs')).jobs; } catch (e) { view.innerHTML = `<div class="pad err">${esc(e.message)}</div>`; return; }
+  const pending = jobs.reduce((a, j) => a + j.pending_orders, 0);
+  if (isAdmin()) showNav('projects', pending);
+  view.innerHTML = `<div class="pad">
+    ${isAdmin() ? '<button class="btn" id="nj" style="margin:0 0 14px">New project</button>' : ''}
+    ${jobs.length ? jobs.map(j => `<a class="card job" href="#/project/${j.id}/chat" style="text-decoration:none"><div class="av" style="background:${color(j.id)}">${initials(j.name)}</div>
+      <div><h3>${esc(j.name)}</h3><p>${j.last_at ? esc(j.last_kind === 'photo' && !j.last_body ? 'Photo' : j.last_body) : esc(j.address || 'No messages yet')}</p>
+      <p>${j.member_count} ${j.member_count === 1 ? 'person' : 'people'}${j.pending_orders ? ` · <b style="color:var(--ort)">${j.pending_orders} order${j.pending_orders > 1 ? 's' : ''} waiting</b>` : ''}</p></div></a>`).join('')
+      : `<div class="empty"><h2 style="font-size:28px;color:var(--ink)">No projects yet</h2><p>${isAdmin() ? 'Create your first project, then invite your crew from People.' : 'Your admin will add you to a project. It will show up here.'}</p></div>`}</div>`;
+  if (isAdmin()) $('#nj').onclick = () => sheet(`<h2>New project</h2><form class="sf"><label class="f" for="jn">Project name</label><input class="in" id="jn" required maxlength="120" placeholder="Riverside Medical, level 3">
+    <label class="f" for="ja">Address (optional)</label><input class="in" id="ja" maxlength="200"><div class="err" role="alert"></div><button class="btn" type="submit">Create project</button></form>`,
+    async s => { const { job } = await api('/api/jobs', { method: 'POST', body: { name: $('#jn', s).value, address: $('#ja', s).value } }); go(`#/project/${job.id}/chat`); });
+}
+
+// ---------- one project ----------
+const TABS = [['chat', 'Chat'], ['photos', 'Photo map'], ['supplies', 'Supplies'], ['orders', 'Orders']];
+async function renderProject(id, tab) {
   if (!cur || cur.id !== id) {
-    try { const d = await api(`/api/jobs/${id}`); cur = { ...d.job, members: d.members, role: d.role, oldest: null }; }
-    catch (e) { toast(e.message); go('#/jobs'); return; }
+    try { const d = await api(`/api/jobs/${id}`); cur = { ...d.job, members: d.members, role: d.role }; }
+    catch (e) { toast(e.message); go('#/projects'); return; }
     openLive(id);
   }
-  setTop(`<button class="ib" id="bk" aria-label="Back to jobs">&#8592;</button><h1>${esc(cur.name)}<span class="sub">${cur.members.length} ${cur.members.length === 1 ? 'person' : 'people'}${cur.address ? ' · ' + esc(cur.address) : ''}</span></h1><button class="chip" id="inv">Invite</button>`);
-  $('#bk').onclick = () => go('#/jobs');
-  $('#inv').onclick = () => {
-    const s = sheet(`<h2>Invite people</h2><p>Send this code. They sign up, tap Join with code and enter it. Guests are always free.</p><div class="code">${esc(cur.invite_code)}</div>
-      <button class="btn alt" id="cp" type="button">Copy code</button><h3 style="margin-top:20px;font-size:20px">On this job</h3>
-      <ul class="people">${cur.members.map(m => `<li><span>${esc(m.name)}</span><span style="color:var(--mute)">${m.role === 'owner' ? 'Owner' : 'Member'}</span></li>`).join('')}</ul>`);
-    $('#cp', s).onclick = () => navigator.clipboard?.writeText(cur.invite_code).then(() => toast('Code copied'), () => toast('Copy failed. Select the code instead.'));
-  };
-  view.innerHTML = `<div class="tabs" role="tablist">${['chat', 'map'].map(t => `<button role="tab" aria-selected="${t === tab}" data-tab="${t}">${t === 'chat' ? 'Chat' : 'Photo map'}</button>`).join('')}</div><div id="pane" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>`;
-  view.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => go(`#/job/${id}/${b.dataset.tab}`));
-  map = null;
-  if (tab === 'map') return renderMap();
-  compose.hidden = false;
+  cur.tab = tab; map = null; nav.hidden = true;
+  top.innerHTML = `<a class="ib" href="#/projects" aria-label="Back to projects" style="display:grid;place-items:center;text-decoration:none">&#8592;</a><h1>${esc(cur.name)}<span class="sub">${cur.members.length} ${cur.members.length === 1 ? 'person' : 'people'}${cur.address ? ' · ' + esc(cur.address) : ''}</span></h1><button class="chip" id="ppl">People</button>`;
+  $('#ppl').onclick = projectPeople;
+  view.innerHTML = `<div class="tabs" role="tablist">${TABS.map(([t, l]) => `<button role="tab" aria-selected="${t === tab}" data-tab="${t}">${l}</button>`).join('')}</div><div id="pane" style="flex:1;display:flex;flex-direction:column;min-height:0;overflow-y:auto"></div>`;
+  $$('[data-tab]').forEach(b => b.onclick = () => go(`#/project/${id}/${b.dataset.tab}`));
+  compose.hidden = tab !== 'chat';
+  if (tab === 'photos') return renderMap();
+  if (tab === 'supplies') return renderSuppliesTab();
+  if (tab === 'orders') return renderOrdersTab();
+  return renderChat();
+}
+
+async function projectPeople() {
+  const admin = isAdmin();
+  let users = [];
+  if (admin) { try { users = (await api('/api/admin/users')).users.filter(u => !u.disabled); } catch (e) { toast(e.message); } }
+  const inIds = new Set(cur.members.map(m => m.id));
+  const others = users.filter(u => !inIds.has(u.id));
+  const s = sheet(`<h2>People on this project</h2>
+    <ul class="people">${cur.members.map(m => `<li><span>${esc(m.name)}${m.account_role === 'admin' ? ' <span class="pill admin">Admin</span>' : ''}</span>${admin && m.id !== me.id ? `<button class="link" data-rm="${m.id}">Remove</button>` : ''}</li>`).join('')}</ul>
+    ${admin ? `<form class="sf" style="margin-top:16px">${others.length ? `<label class="f" for="addu">Add someone who already has an account</label>
+      <select class="in" id="addu">${others.map(u => `<option value="${u.id}">${esc(u.name)} (${esc(u.email)})</option>`).join('')}</select>
+      <div class="err" role="alert"></div><button class="btn" type="submit">Add to project</button>` : '<p class="muted">Everyone with an account is already on this project.</p>'}</form>
+      <button class="btn alt" type="button" id="invnew">Invite someone new</button>` : '<p class="muted" style="margin-top:12px">Only an admin can add or remove people.</p>'}`,
+    others.length ? async () => { await api(`/api/jobs/${cur.id}/members`, { method: 'POST', body: { userId: Number($('#addu').value) } }); await refreshProject(); toast('Added to the project'); } : null);
+  $$('[data-rm]', s).forEach(b => b.onclick = async () => {
+    try { await api(`/api/jobs/${cur.id}/members/${b.dataset.rm}`, { method: 'DELETE' }); s.close(); await refreshProject(); toast('Removed from the project'); } catch (e) { toast(e.message); }
+  });
+  const inv = $('#invnew', s); if (inv) inv.onclick = () => { s.close(); inviteSheet([cur.id]); };
+}
+async function refreshProject() { const d = await api(`/api/jobs/${cur.id}`); cur.members = d.members; const sub = $('.top .sub'); if (sub) sub.textContent = `${cur.members.length} ${cur.members.length === 1 ? 'person' : 'people'}${cur.address ? ' · ' + cur.address : ''}`; }
+
+// chat
+async function renderChat() {
   const pane = $('#pane');
   pane.innerHTML = `<div class="msgs" id="msgs"><p class="empty">Loading messages</p></div><div class="typing" id="typing" aria-live="polite"></div>`;
-  pane.style.overflowY = 'auto';
   try {
-    const { messages } = await api(`/api/jobs/${id}/messages?limit=50`);
-    const box = $('#msgs'); box.innerHTML = '';
+    const { messages } = await api(`/api/jobs/${cur.id}/messages?limit=50`);
+    const box = $('#msgs'); if (!box) return; box.innerHTML = '';
     if (messages.length === 50) addMoreButton(box, messages[0].id);
     if (!messages.length) box.innerHTML = '<p class="empty" id="none">No messages yet. Say hello to the crew or post a photo.</p>';
     messages.forEach(m => addMessage(m, false));
     pane.scrollTop = pane.scrollHeight;
-  } catch (e) { $('#msgs').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  } catch (e) { $h('#msgs').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
-
 function addMoreButton(box, beforeId) {
   const b = document.createElement('button'); b.className = 'link more'; b.textContent = 'Load earlier messages';
   b.onclick = async () => {
@@ -170,51 +230,333 @@ function addMoreButton(box, beforeId) {
   };
   box.prepend(b);
 }
-
 function msgEl(m) {
   const el = document.createElement('div');
   const mine = me && m.user.id === me.id;
-  const sys = m.kind === 'system';
-  el.className = 'msg' + (sys ? ' sys' : mine ? ' me' : ''); el.dataset.id = m.id;
-  if (sys) { el.textContent = m.body; return el; }
+  el.className = 'msg' + (m.kind === 'system' ? ' sys' : mine ? ' me' : ''); el.dataset.id = m.id;
+  if (m.kind === 'system') { el.textContent = m.body; return el; }
   el.innerHTML = `${mine ? '' : `<div class="who">${esc(m.user.name)}</div>`}<div class="b">${m.photo ? `<img src="${esc(m.photo.url)}" alt="Photo from ${esc(m.user.name)}" loading="lazy" data-full="${esc(m.photo.url)}">` : ''}${esc(m.body)}${m.photo ? `<div class="loc">${m.photo.lat != null ? `Located ${m.photo.source === 'exif' ? 'from photo' : 'from phone'}` : 'No location'}</div>` : ''}</div><div class="t">${time(m.createdAt)}</div>`;
   return el;
 }
-
-function addMessage(m, live) {
-  const box = $('#msgs'); if (!box || box.querySelector(`[data-id="${m.id}"]`)) return;
+function addMessage(m, isLive) {
+  const box = $('#msgs'); if (!box) return; if (!box || box.querySelector(`[data-id="${m.id}"]`)) return;
   $('#none')?.remove();
   const pane = $('#pane'); const atBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
   box.append(msgEl(m));
-  if (live && (atBottom || (me && m.user.id === me.id))) pane.scrollTop = pane.scrollHeight;
+  if (isLive && (atBottom || (me && m.user.id === me.id))) pane.scrollTop = pane.scrollHeight;
 }
 
+// photo map
 function renderMap() {
-  compose.hidden = true;
   const pane = $('#pane');
-  pane.innerHTML = `<div id="map" role="region" aria-label="Map of job photos"></div><div class="mapnote" id="mn">Loading photos</div>`;
-  if (!window.L) { $('#mn').textContent = 'The map could not load. Check your connection.'; return; }
-  map = L.map('map', { zoomControl: true }).setView([39.5, -98.35], 4);
+  pane.innerHTML = `<div id="map" role="region" aria-label="Map of project photos"></div><div class="mapnote" id="mn">Loading photos</div>`;
+  if (!window.L) { $h('#mn').textContent = 'The map could not load. Check your connection.'; return; }
+  if (!$('#map')) return;
+  map = L.map('map').setView([39.5, -98.35], 4);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
-  map.markers = [];
   api(`/api/jobs/${cur.id}/photos`).then(({ photos }) => {
     const placed = photos.filter(p => p.lat != null);
     placed.forEach(p => addMarker(p, p.caption, p.user_name, false));
     if (placed.length) map.fitBounds(L.latLngBounds(placed.map(p => [p.lat, p.lng])).pad(0.3), { maxZoom: 18 });
-    $('#mn').textContent = photos.length ? `${placed.length} of ${photos.length} photos have a location.` : 'No photos yet. Photos posted in the chat appear here.';
-  }).catch(e => { $('#mn').textContent = e.message; });
+    $h('#mn').textContent = photos.length ? `${placed.length} of ${photos.length} photos have a location.` : 'No photos yet. Photos posted in the chat appear here.';
+  }).catch(e => { $h('#mn').textContent = e.message; });
 }
-
-function addMarker(p, caption, who, live) {
+function addMarker(p, caption, who, isLive) {
   if (!map) return;
   const div = document.createElement('div'); div.className = 'pop';
   div.innerHTML = `<img src="${esc(p.url)}" alt="Photo from ${esc(who)}"><b>${esc(who)}</b>${caption ? `<div>${esc(caption)}</div>` : ''}`;
-  const mk = L.circleMarker([p.lat, p.lng], { radius: 9, color: '#fff', weight: 2, fillColor: '#ff5f1f', fillOpacity: 1 }).addTo(map).bindPopup(div);
-  map.markers.push(mk);
-  if (live) map.panTo([p.lat, p.lng]);
+  L.circleMarker([p.lat, p.lng], { radius: 9, color: '#fff', weight: 2, fillColor: '#ff5f1f', fillOpacity: 1 }).addTo(map).bindPopup(div);
+  if (isLive) map.panTo([p.lat, p.lng]);
 }
 
-// ---------- compose ----------
+// supplies: search, photo search, cart
+const cartOf = id => carts[id] || (carts[id] = new Map());
+function supplyCard(s, withQty) {
+  const img = s.images[0] ? `<img class="thumb" src="${esc(s.images[0].url)}" alt="" loading="lazy">` : '<div class="thumb ph">No image</div>';
+  const inCart = withQty && cartOf(cur.id).get(s.id);
+  return `<div class="card sup" data-sid="${s.id}"><button class="link" data-open="${s.id}" style="padding:0" aria-label="Details for ${esc(s.name)}">${img}</button>
+    <div><h3>${esc(s.name)}</h3><div class="ref">${esc(s.reference)}</div><div class="muted">${esc([s.category, s.unit && `per ${s.unit}`, s.price != null && money(s.price)].filter(Boolean).join(' · '))}</div></div>
+    ${withQty ? `<div class="qty"><button type="button" data-dec="${s.id}" aria-label="Less">−</button><input inputmode="decimal" aria-label="Quantity of ${esc(s.name)}" data-q="${s.id}" value="${inCart ? qty(inCart.quantity) : ''}" placeholder="0"><button type="button" data-inc="${s.id}" aria-label="More">+</button></div>` : '<span class="muted">›</span>'}</div>`;
+}
+async function renderSuppliesTab(q = '', results = null, note = '') {
+  const pane = $('#pane');
+  pane.innerHTML = `<div class="pad" style="flex:1"><form class="bar" id="sq" role="search"><input class="in" id="sqi" type="search" placeholder="Search by name or reference" aria-label="Search supplies" value="${esc(q)}"><button class="btn sm" type="submit">Search</button></form>
+    <label class="btn alt" style="margin:0 0 12px;cursor:pointer"><input type="file" id="sph" accept="image/jpeg,image/png,image/webp" capture="environment" hidden>Search by photo</label>
+    <p class="muted" id="snote">${esc(note)}</p><div id="slist"><p class="empty">Loading supplies</p></div><div id="cartbar"></div></div>`;
+  $('#sq').onsubmit = e => { e.preventDefault(); renderSuppliesTab($('#sqi').value.trim()); };
+  $('#sph').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    $h('#snote').textContent = 'Looking at your photo'; $h('#slist').innerHTML = '';
+    const fd = new FormData(); fd.append('photo', f);
+    try { const r = await api(`/api/jobs/${cur.id}/supplies/photo-search`, { method: 'POST', body: fd });
+      renderSuppliesTab('', r.supplies, r.supplies.length ? `Matches for a photo of: ${r.description}` : `No supply matched a photo of: ${r.description || 'something we couldn’t name'}. Try searching by name.`); }
+    catch (er) { $h('#snote').textContent = er.message; renderSupplyList([]); }
+  };
+  if (!results) { try { results = (await api(`/api/jobs/${cur.id}/supplies?q=${encodeURIComponent(q)}`)).supplies; } catch (e) { $h('#slist').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; } }
+  renderSupplyList(results, q);
+}
+function renderSupplyList(list, q) {
+  const box = $('#slist'); if (!box) return;
+  box.innerHTML = list.length ? list.map(s => supplyCard(s, true)).join('') : `<p class="empty">${q ? 'No supply matches that search.' : 'No supplies yet.'}${isAdmin() ? ' Add them under Supplies.' : ''}</p>`;
+  box._list = list;
+  box.onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const id = Number(b.dataset.inc || b.dataset.dec || b.dataset.open);
+    const s = list.find(x => x.id === id); if (!s) return;
+    if (b.dataset.open) return supplyDetail(s);
+    const c = cartOf(cur.id), q0 = c.get(id)?.quantity || 0, q1 = Math.max(0, q0 + (b.dataset.inc ? 1 : -1));
+    setQty(s, q1);
+  };
+  box.oninput = e => { const i = e.target.closest('[data-q]'); if (!i) return; const s = list.find(x => x.id === Number(i.dataset.q)); const v = parseFloat(i.value.replace(',', '.')); setQty(s, Number.isFinite(v) && v > 0 ? v : 0, true); };
+  drawCart();
+}
+function setQty(s, n, typing) {
+  const c = cartOf(cur.id);
+  if (n > 0) c.set(s.id, { supply: s, quantity: n }); else c.delete(s.id);
+  if (!typing) { const i = $(`[data-q="${s.id}"]`); if (i) i.value = n ? qty(n) : ''; }
+  drawCart();
+}
+function drawCart() {
+  const bar = $('#cartbar'); if (!bar) return;
+  const c = cartOf(cur.id);
+  bar.innerHTML = c.size ? `<div class="cart"><span><b>${c.size}</b> supply${c.size > 1 ? ' lines' : ' line'} in this order</span><button class="btn" id="rev">Review order</button></div>` : '';
+  const r = $('#rev'); if (r) r.onclick = reviewOrder;
+}
+function supplyDetail(s) {
+  sheet(`<h2>${esc(s.name)}</h2><div class="ref" style="font:600 14px ui-monospace,Menlo,monospace;color:var(--st)">${esc(s.reference)}</div>
+    ${s.images.length ? `<div class="gallery">${s.images.map(i => `<img src="${esc(i.url)}" alt="${esc(s.name)}">`).join('')}</div>` : ''}
+    ${s.description ? `<p style="white-space:pre-wrap">${esc(s.description)}</p>` : ''}
+    <ul class="items">${[['Category', s.category], ['Unit', s.unit], ['Supplier', s.supplier], ['Price', s.price != null ? money(s.price) + ' per ' + s.unit : '']].filter(r => r[1]).map(r => `<li><span class="muted">${r[0]}</span><span>${esc(r[1])}</span></li>`).join('')}</ul>`);
+}
+function reviewOrder() {
+  const c = cartOf(cur.id); const lines = [...c.values()];
+  const s = sheet(`<h2>Review order</h2><p class="muted">For ${esc(cur.name)}. Your admin approves it before anything is bought.</p>
+    <ul class="items">${lines.map(l => `<li><span>${esc(l.supply.name)} <span class="muted">${esc(l.supply.reference)}</span></span><span class="num">${qty(l.quantity)} ${esc(l.supply.unit)}</span></li>`).join('')}</ul>
+    <form class="sf"><label class="f" for="onb">Needed by (optional)</label><input class="in" id="onb" type="date">
+    <label class="f" for="ont">Note for the admin (optional)</label><textarea class="in" id="ont" maxlength="1000" placeholder="Where it's needed, delivery details"></textarea>
+    <div class="err" role="alert"></div><button class="btn" type="submit">Send for approval</button></form>`,
+    async () => {
+      const { order } = await api(`/api/jobs/${cur.id}/orders`, { method: 'POST', body: { items: lines.map(l => ({ supplyId: l.supply.id, quantity: l.quantity })), neededBy: $('#onb').value, note: $('#ont').value } });
+      c.clear(); toast(`Order ${order.id} sent for approval`); go(`#/project/${cur.id}/orders`);
+    });
+  const t = new Date(); t.setDate(t.getDate() + 1); $('#onb', s).min = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+}
+
+// orders
+function orderCard(o, { showProject } = {}) {
+  const canDecide = isAdmin() && o.status === 'pending';
+  const canCancel = o.status === 'pending' && me && (o.user.id === me.id || isAdmin());
+  return `<div class="card" data-oid="${o.id}"><div class="row"><b>Order ${o.id}${showProject ? ` · ${esc(o.job.name)}` : ''}</b><span class="pill ${o.status}">${STATUS[o.status]}</span></div>
+    <div class="muted">${esc(o.user.name)}, ${time(o.createdAt)}${o.neededBy ? ` · needed by ${day(o.neededBy)}` : ''}</div>
+    <ul class="items">${o.items.map(i => `<li><span>${esc(i.name)} <span class="muted">${esc(i.reference)}</span></span><span class="num">${qty(i.quantity)} ${esc(i.unit)}</span></li>`).join('')}</ul>
+    ${o.note ? `<p style="margin:6px 0">${esc(o.note)}</p>` : ''}
+    ${o.decidedAt ? `<p class="muted" style="margin:6px 0">${STATUS[o.status]} by ${esc(o.decidedBy)}, ${time(o.decidedAt)}${o.decisionNote ? `: ${esc(o.decisionNote)}` : ''}</p>` : ''}
+    ${canDecide || canCancel ? `<div class="row2" style="margin-top:8px">${canDecide ? `<button class="btn sm" data-approve="${o.id}">Approve</button><button class="btn sm alt" data-reject="${o.id}">Reject</button>` : ''}${canCancel && !canDecide ? `<button class="btn sm ghost" data-cancel="${o.id}">Cancel order</button>` : ''}</div>` : ''}</div>`;
+}
+function bindOrderActions(box, reload) {
+  box.onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.approve) decide(b.dataset.approve, 'approve', reload);
+    if (b.dataset.reject) decide(b.dataset.reject, 'reject', reload);
+    if (b.dataset.cancel) { b.disabled = true; try { await api(`/api/orders/${b.dataset.cancel}/cancel`, { method: 'POST' }); toast('Order cancelled'); reload(); } catch (er) { toast(er.message); b.disabled = false; } }
+  };
+}
+function decide(id, decision, reload) {
+  sheet(`<h2>${decision === 'approve' ? 'Approve' : 'Reject'} order ${esc(id)}</h2><form class="sf">
+    <label class="f" for="dn">${decision === 'approve' ? 'Note for the crew (optional)' : 'Reason (the crew will see this)'}</label>
+    <textarea class="in" id="dn" maxlength="1000" ${decision === 'reject' ? 'required' : ''} placeholder="${decision === 'approve' ? 'Delivery Tuesday morning' : 'Use the stock already on site'}"></textarea>
+    <div class="err" role="alert"></div><button class="btn ${decision === 'reject' ? 'alt' : ''}" type="submit">${decision === 'approve' ? 'Approve order' : 'Reject order'}</button></form>`,
+    async () => { await api(`/api/orders/${id}/decision`, { method: 'POST', body: { decision, note: $('#dn').value } }); toast(decision === 'approve' ? 'Order approved' : 'Order rejected'); reload(); });
+}
+async function renderOrdersTab() {
+  const pane = $('#pane'); if (!pane) return;
+  pane.innerHTML = `<div class="pad"><a class="btn" href="#/project/${cur.id}/supplies" style="margin:0 0 14px">New order</a><div id="olist"><p class="empty">Loading orders</p></div></div>`;
+  try {
+    const { orders } = await api(`/api/jobs/${cur.id}/orders`);
+    const box = $('#olist'); if (!box) return;
+    box.innerHTML = orders.length ? orders.map(o => orderCard(o)).join('') : '<p class="empty">No orders on this project yet. Pick supplies to start one.</p>';
+    bindOrderActions(box, renderOrdersTab);
+  } catch (e) { $h('#olist').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+async function renderOrders(filter = isAdmin() ? 'pending' : '') {
+  screen('orders', isAdmin() ? 'Approvals' : 'My orders');
+  const f = ['pending', 'approved', 'rejected', ''];
+  view.innerHTML = `<div class="tabs" role="tablist">${f.map(k => `<button role="tab" aria-selected="${k === filter}" data-f="${k}">${k ? STATUS[k] : 'All'}</button>`).join('')}</div><div class="pad" id="olist"><p class="empty">Loading orders</p></div>`;
+  $$('[data-f]').forEach(b => b.onclick = () => renderOrders(b.dataset.f));
+  try {
+    const { orders } = await api(`/api/orders${filter ? `?status=${filter}` : ''}`);
+    const box = $('#olist'); if (!box) return;
+    box.innerHTML = orders.length ? orders.map(o => orderCard(o, { showProject: true })).join('') : `<p class="empty">${filter === 'pending' ? 'Nothing waiting for approval.' : 'No orders here.'}</p>`;
+    bindOrderActions(box, () => renderOrders(filter));
+    if (isAdmin() && filter === 'pending') showNav('orders', orders.length);
+  } catch (e) { $h('#olist').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+// ---------- admin: supplies catalog ----------
+async function renderCatalog(q = '', showOff = false) {
+  screen('supplies', 'Supplies');
+  view.innerHTML = `<div class="pad"><div class="row2" style="margin-bottom:12px"><button class="btn sm" id="adds">Add supply</button><button class="btn sm alt" id="imp">Import a list</button></div>
+    <form class="bar" id="cq" role="search"><input class="in" id="cqi" type="search" placeholder="Search name or reference" aria-label="Search supplies" value="${esc(q)}"><button class="btn sm" type="submit">Search</button></form>
+    <label class="check" style="border:0;padding-top:0"><input type="checkbox" id="off" ${showOff ? 'checked' : ''}> Show supplies that are turned off</label>
+    <div id="clist"><p class="empty">Loading</p></div></div>`;
+  $('#cq').onsubmit = e => { e.preventDefault(); renderCatalog($('#cqi').value.trim(), $('#off').checked); };
+  $('#off').onchange = () => renderCatalog($('#cqi').value.trim(), $('#off').checked);
+  $('#adds').onclick = () => editSupply(null, () => renderCatalog(q, showOff));
+  $('#imp').onclick = () => importSheet(() => renderCatalog(q, showOff));
+  try {
+    const { supplies } = await api(`/api/admin/supplies?q=${encodeURIComponent(q)}${showOff ? '&all=1' : ''}`);
+    const box = $('#clist'); if (!box) return;
+    box.innerHTML = supplies.length ? `<p class="muted">${supplies.length} suppl${supplies.length === 1 ? 'y' : 'ies'}</p>` + supplies.map(s => supplyCard(s, false).replace('class="card sup"', `class="card sup" style="${s.active ? '' : 'opacity:.55'}"`)).join('')
+      : `<div class="empty"><h2 style="font-size:26px;color:var(--ink)">${q ? 'No match' : 'No supplies yet'}</h2><p>${q ? 'Try another word.' : 'Add supplies one by one, or import a spreadsheet saved as CSV.'}</p></div>`;
+    box.onclick = e => { const c = e.target.closest('[data-sid]'); if (!c) return; const s = supplies.find(x => x.id === Number(c.dataset.sid)); editSupply(s, () => renderCatalog(q, showOff)); };
+  } catch (e) { $h('#clist').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+function editSupply(s, done) {
+  const v = k => esc(s ? (s[k] ?? '') : '');
+  const sh = sheet(`<h2>${s ? 'Edit supply' : 'Add supply'}</h2><form class="sf">
+    <label class="f" for="sn">Name</label><input class="in" id="sn" required maxlength="160" value="${v('name')}" placeholder="Rebar #4, 20 ft">
+    <label class="f" for="sr">Reference</label><input class="in" id="sr" required maxlength="80" value="${v('reference')}" placeholder="RB-04" autocapitalize="characters">
+    <label class="f" for="sd">Details</label><textarea class="in" id="sd" maxlength="2000" placeholder="Grade, size, finish, anything the crew should know">${v('description')}</textarea>
+    <div class="row2"><div><label class="f" for="sc">Category</label><input class="in" id="sc" maxlength="80" value="${v('category')}" placeholder="Steel"></div>
+    <div><label class="f" for="su">Unit</label><input class="in" id="su" maxlength="30" value="${s ? v('unit') : 'each'}" placeholder="bag, bar, m²"></div></div>
+    <div class="row2"><div><label class="f" for="ss">Supplier</label><input class="in" id="ss" maxlength="120" value="${v('supplier')}"></div>
+    <div><label class="f" for="sp">Price per unit</label><input class="in" id="sp" inputmode="decimal" value="${s && s.price != null ? s.price : ''}" placeholder="12.50"></div></div>
+    ${s ? `<label class="check"><input type="checkbox" id="sa" ${s.active ? 'checked' : ''}> Available to order</label>
+    <div class="sec">Images</div><div class="imgs" id="simgs">${s.images.map(i => `<figure><img src="${esc(i.url)}" alt=""><button type="button" data-delimg="${i.id}" aria-label="Delete image">×</button></figure>`).join('')}</div>
+    <label class="btn ghost" style="cursor:pointer;margin-top:0"><input type="file" id="simg" accept="image/jpeg,image/png,image/webp" multiple hidden>Add images</label>` : '<p class="muted">You can add images after saving.</p>'}
+    <div class="err" role="alert"></div><button class="btn" type="submit">${s ? 'Save changes' : 'Save supply'}</button></form>`,
+    async sh2 => {
+      const body = { name: $('#sn', sh2).value, reference: $('#sr', sh2).value, description: $('#sd', sh2).value, category: $('#sc', sh2).value, unit: $('#su', sh2).value, supplier: $('#ss', sh2).value, price: $('#sp', sh2).value };
+      if (s) body.active = $('#sa', sh2).checked;
+      const r = s ? await api(`/api/admin/supplies/${s.id}`, { method: 'PATCH', body }) : await api('/api/admin/supplies', { method: 'POST', body });
+      toast(s ? 'Saved' : 'Supply added'); done();
+      if (!s) { editSupply(r.supply, done); }
+    });
+  if (!s) return;
+  $('#simg', sh).onchange = async e => {
+    for (const f of e.target.files) {
+      const fd = new FormData(); fd.append('image', f);
+      try { const { image } = await api(`/api/admin/supplies/${s.id}/images`, { method: 'POST', body: fd }); s.images.push(image);
+        $('#simgs', sh).insertAdjacentHTML('beforeend', `<figure><img src="${esc(image.url)}" alt=""><button type="button" data-delimg="${image.id}" aria-label="Delete image">×</button></figure>`); }
+      catch (er) { toast(er.message); break; }
+    }
+    e.target.value = ''; done();
+  };
+  $('#simgs', sh).onclick = async e => {
+    const b = e.target.closest('[data-delimg]'); if (!b) return;
+    try { await api(`/api/admin/supply-images/${b.dataset.delimg}`, { method: 'DELETE' }); b.closest('figure').remove(); s.images = s.images.filter(i => i.id !== Number(b.dataset.delimg)); done(); } catch (er) { toast(er.message); }
+  };
+}
+function importSheet(done) {
+  const sh = sheet(`<h2>Import a list of supplies</h2>
+    <p>Save your spreadsheet as CSV. It needs a header row with at least <b>name</b> and <b>reference</b>. It can also have <b>description</b>, <b>category</b>, <b>unit</b>, <b>supplier</b> and <b>price</b>.</p>
+    <p class="muted">A row whose reference already exists updates that supply. Add images to each supply afterwards.</p>
+    <button class="btn ghost" type="button" id="tpl">Download a template</button>
+    <form class="sf"><label class="f" for="csvf">CSV file</label><input class="in" id="csvf" type="file" accept=".csv,text/csv" required>
+    <div class="err" role="alert"></div><div id="impres"></div><button class="btn" type="submit">Import</button></form>`,
+    async sh2 => {
+      const f = $('#csvf', sh2).files[0]; if (!f) throw new Error('Choose a CSV file.');
+      if (f.size > 1900000) throw new Error('The file is too big. Split it into parts of 2,000 rows or fewer.');
+      const r = await api('/api/admin/supplies/import', { method: 'POST', body: { csv: await f.text() } });
+      $('#impres', sh2).innerHTML = `<div class="card"><b>${r.created} added, ${r.updated} updated</b>${r.errors.length ? `<p class="err" style="margin:6px 0 0">${r.errors.length} row${r.errors.length > 1 ? 's' : ''} skipped:</p><ul class="items">${r.errors.slice(0, 30).map(e => `<li><span>Row ${e.row}</span><span>${esc(e.error)}</span></li>`).join('')}</ul>` : ''}</div>`;
+      done(); return false;
+    });
+  $('#tpl', sh).onclick = () => downloadCsv('groundline-supplies-template.csv', [['name', 'reference', 'description', 'category', 'unit', 'supplier', 'price'], ['Rebar #4, 20 ft', 'RB-04', 'Grade 60 deformed bar', 'Steel', 'bar', 'Acme Steel', '12.50'], ['Portland cement, 94 lb', 'CEM-94', 'Type I/II', 'Concrete', 'bag', 'Valley Supply', '14.20']]);
+}
+
+// ---------- admin: people and invitations ----------
+async function renderPeople() {
+  screen('people', 'People');
+  view.innerHTML = `<div class="pad"><button class="btn" id="inv" style="margin:0 0 6px">Invite someone</button><div id="plist"><p class="empty">Loading</p></div></div>`;
+  $('#inv').onclick = () => inviteSheet([]);
+  try {
+    const [{ users }, { invites }, j] = await Promise.all([api('/api/admin/users'), api('/api/admin/invites'), api('/api/jobs')]);
+    jobs = j.jobs; const jname = id => jobs.find(x => x.id === id)?.name || '';
+    const pend = invites.filter(i => i.status === 'pending');
+    $h('#plist').innerHTML = `${pend.length ? `<div class="sec">Invitations waiting (${pend.length})</div>${pend.map(i => `<div class="card"><div class="row"><b>${esc(i.name || i.email || 'Anyone with the link')}</b><span class="pill pending">${i.role === 'admin' ? 'Admin invite' : 'Invite'}</span></div>
+      <div class="muted">${esc(i.email)}${i.email ? ' · ' : ''}expires ${day(i.expires_at)}${i.job_ids.length ? ` · ${esc(i.job_ids.map(jname).filter(Boolean).join(', '))}` : ''}</div>
+      <button class="link" data-revoke="${i.id}">Cancel invitation</button></div>`).join('')}` : ''}
+      <div class="sec">Everyone (${users.length})</div>
+      ${users.map(u => `<div class="card" style="${u.disabled ? 'opacity:.6' : ''}"><div class="row"><b>${esc(u.name)}</b><span>${u.role === 'admin' ? '<span class="pill admin">Admin</span>' : ''}${u.disabled ? ' <span class="pill">Turned off</span>' : ''}</span></div>
+        <div class="muted">${esc(u.email)} · last seen ${u.last_seen_at ? time(u.last_seen_at) : 'never'}</div>
+        <div class="muted">${u.job_ids.length ? esc(u.job_ids.map(jname).filter(Boolean).join(', ')) : 'Not on any project'}</div>
+        <button class="link" data-edit="${u.id}">Projects and access</button></div>`).join('')}`;
+    $h('#plist').onclick = async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.revoke) { try { await api(`/api/admin/invites/${b.dataset.revoke}`, { method: 'DELETE' }); toast('Invitation cancelled'); renderPeople(); } catch (er) { toast(er.message); } }
+      if (b.dataset.edit) editPerson(users.find(u => u.id === Number(b.dataset.edit)));
+    };
+  } catch (e) { $h('#plist').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+function projectChecks(selected) {
+  return jobs.length ? jobs.map(j => `<label class="check"><input type="checkbox" value="${j.id}" ${selected.includes(j.id) ? 'checked' : ''}> ${esc(j.name)}</label>`).join('') : '<p class="muted">No projects yet.</p>';
+}
+function editPerson(u) {
+  const self = u.id === me.id;
+  sheet(`<h2>${esc(u.name)}</h2><p class="muted">${esc(u.email)}</p><form class="sf">
+    <div class="sec">Projects</div><div id="pj">${projectChecks(u.job_ids)}</div>
+    <div class="sec">Access</div>
+    <label class="check"><input type="checkbox" id="padm" ${u.role === 'admin' ? 'checked' : ''} ${self ? 'disabled' : ''}> Admin (manages people, supplies, orders and reports)</label>
+    <label class="check"><input type="checkbox" id="poff" ${u.disabled ? 'checked' : ''} ${self ? 'disabled' : ''}> Turn this account off</label>
+    <div class="err" role="alert"></div><button class="btn" type="submit">Save</button></form>`,
+    async s => {
+      const want = $$('#pj input:checked', s).map(i => Number(i.value));
+      for (const id of want.filter(id => !u.job_ids.includes(id))) await api(`/api/jobs/${id}/members`, { method: 'POST', body: { userId: u.id } });
+      for (const id of u.job_ids.filter(id => !want.includes(id))) await api(`/api/jobs/${id}/members/${u.id}`, { method: 'DELETE' });
+      if (!self) await api(`/api/admin/users/${u.id}`, { method: 'PATCH', body: { role: $('#padm', s).checked ? 'admin' : 'member', disabled: $('#poff', s).checked } });
+      toast('Saved'); renderPeople();
+    });
+}
+async function inviteSheet(preselect) {
+  if (!jobs.length) { try { jobs = (await api('/api/jobs')).jobs; } catch {} }
+  sheet(`<h2>Invite someone</h2><p class="muted">You'll get a sign-up link to send by chat or email. It works once and expires in 14 days.</p><form class="sf">
+    <label class="f" for="iname">Their name (optional)</label><input class="in" id="iname" maxlength="80">
+    <label class="f" for="iemail">Their email (optional)</label><input class="in" id="iemail" type="email" inputmode="email" maxlength="200" placeholder="Leave empty to let them use any email">
+    <div class="sec">Add them to these projects</div><div id="ij">${projectChecks(preselect)}</div>
+    <label class="check"><input type="checkbox" id="iadm"> Make them an admin</label>
+    <div class="err" role="alert"></div><button class="btn" type="submit">Create invitation link</button></form>`,
+    async s => {
+      const name = $('#iname', s).value.trim(), email = $('#iemail', s).value.trim();
+      const r = await api('/api/admin/invites', { method: 'POST', body: { name, email, role: $('#iadm', s).checked ? 'admin' : 'member', jobIds: $$('#ij input:checked', s).map(i => Number(i.value)) } });
+      s.close(); shareInvite(r.link, name, email);
+      if (location.hash === '#/admin/people') renderPeople();
+      return false;
+    });
+}
+function shareInvite(link, name, email) {
+  const text = `Hi${name ? ' ' + name : ''}, you're invited to join our projects on Groundline. Create your account here: ${link}`;
+  const s = sheet(`<h2>Invitation ready</h2><p>Send this link${name ? ` to ${esc(name)}` : ''}. Anyone who opens it can create one account.</p>
+    <div class="linkbox">${esc(link)}</div>
+    <div class="acts"><button class="btn" type="button" id="cpl">Copy link</button>
+    <a class="btn alt" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">Send on WhatsApp</a>
+    <a class="btn ghost" href="mailto:${encodeURIComponent(email || '')}?subject=${encodeURIComponent('Your Groundline invitation')}&body=${encodeURIComponent(text)}">Send by email</a></div>`);
+  $('#cpl', s).onclick = () => copy(link);
+}
+
+// ---------- admin: reports ----------
+async function renderReports() {
+  screen('reports', 'Reports');
+  view.innerHTML = '<div class="pad"><p class="empty">Loading reports</p></div>';
+  let r; try { r = await api('/api/admin/reports'); } catch (e) { view.innerHTML = `<div class="pad err">${esc(e.message)}</div>`; return; }
+  if (location.hash !== '#/admin/reports') return;
+  const t = r.totals;
+  const tiles = [['People', t.users_active, `${t.admins} admin${t.admins === 1 ? '' : 's'}${t.users_disabled ? `, ${t.users_disabled} turned off` : ''}`], ['Invites waiting', t.invites_pending, ''], ['Projects', t.projects, ''], ['Supplies', t.supplies, 'available'],
+    ['Orders', t.orders, `${t.orders_approved} approved, ${t.orders_rejected} rejected`], ['Waiting for approval', t.orders_pending, ''], ['Messages', t.messages, ''], ['Site photos', t.photos, '']];
+  const tables = {
+    users: { title: 'People', cols: [['Name', 'name'], ['Email', 'email'], ['Role', 'role'], ['Status', u => u.disabled ? 'Turned off' : 'Active'], ['Projects', 'projects', 1], ['Messages', 'messages', 1], ['Photos', 'photos', 1], ['Orders', 'orders', 1], ['Joined', u => day(u.created_at)], ['Last seen', u => u.last_seen_at ? day(u.last_seen_at) : 'Never']] },
+    projects: { title: 'Projects', cols: [['Project', 'name'], ['Address', 'address'], ['People', 'members', 1], ['Messages', 'messages', 1], ['Photos', 'photos', 1], ['Orders', 'orders', 1], ['Waiting', 'orders_pending', 1], ['Last activity', p => p.last_activity ? day(p.last_activity) : '']] },
+    supplies: { title: 'Supplies', cols: [['Supply', 'name'], ['Reference', 'reference'], ['Category', 'category'], ['Unit', 'unit'], ['Orders', 'orders', 1], ['Qty ordered', s => qty(s.qty_ordered), 1], ['Qty approved', s => qty(s.qty_approved), 1], ['Images', 'images', 1], ['Status', s => s.active ? 'Available' : 'Turned off']] },
+    months: { title: 'Orders by month', cols: [['Month', m => new Date(m.month + '-15').toLocaleDateString([], { month: 'long', year: 'numeric' })], ['Orders', 'orders', 1], ['Approved', 'approved', 1], ['Rejected', 'rejected', 1], ['Waiting', 'pending', 1]] },
+  };
+  const val = (row, c) => typeof c[1] === 'function' ? c[1](row) : row[c[1]];
+  view.innerHTML = `<div class="pad"><div class="tiles">${tiles.map(x => `<div class="tile"><b>${esc(x[1])}</b><span>${esc(x[0])}${x[2] ? `<br>${esc(x[2])}` : ''}</span></div>`).join('')}</div>
+    ${Object.entries(tables).map(([k, tb]) => `<div class="row" style="margin:22px 0 8px"><h2 style="font-size:24px">${tb.title}</h2><button class="btn sm ghost" data-csv="${k}">Download CSV</button></div>
+      ${r[k].length ? `<div class="scroll"><table><thead><tr>${tb.cols.map(c => `<th${c[2] ? ' class="n"' : ''}>${c[0]}</th>`).join('')}</tr></thead>
+      <tbody>${r[k].map(row => `<tr>${tb.cols.map(c => `<td${c[2] ? ' class="n"' : ''}>${esc(val(row, c))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="muted">Nothing yet.</p>'}`).join('')}</div>`;
+  $$('[data-csv]').forEach(b => b.onclick = () => { const tb = tables[b.dataset.csv]; downloadCsv(`groundline-${b.dataset.csv}-${new Date().toISOString().slice(0, 10)}.csv`, [tb.cols.map(c => c[0]), ...r[b.dataset.csv].map(row => tb.cols.map(c => val(row, c)))]); });
+}
+
+// ---------- chat composer ----------
 compose.onsubmit = async e => {
   e.preventDefault(); const body = msgInput.value.trim(); if (!body || !cur) return;
   const jobId = cur.id; msgInput.value = '';
@@ -222,13 +564,10 @@ compose.onsubmit = async e => {
   catch (err) { toast(err.message); if (!msgInput.value) msgInput.value = body; }
 };
 msgInput.addEventListener('input', () => { if (live && live.ws.readyState === 1 && Date.now() - lastTyping > 2000) { lastTyping = Date.now(); live.ws.send('{"type":"typing"}'); } });
-
-function devicePosition() {
-  return new Promise(res => {
-    if (!navigator.geolocation) return res(null);
-    navigator.geolocation.getCurrentPosition(p => res(p.coords), () => res(null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 });
-  });
-}
+const devicePosition = () => new Promise(res => {
+  if (!navigator.geolocation) return res(null);
+  navigator.geolocation.getCurrentPosition(p => res(p.coords), () => res(null), { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 });
+});
 photoInput.onchange = async () => {
   const f = photoInput.files[0]; photoInput.value = ''; if (!f || !cur) return;
   if (f.size > 15 * 1024 * 1024) return toast('Photos can be up to 15 MB.');
@@ -241,7 +580,6 @@ photoInput.onchange = async () => {
     toast(message.photo.lat != null ? 'Photo posted with its location' : 'Photo posted. Turn on location to place it on the map.'); }
   catch (e) { toast(e.message); }
 };
-
 view.addEventListener('click', e => {
   const img = e.target.closest('img[data-full]'); if (!img) return;
   const v = document.createElement('div'); v.className = 'viewer'; v.innerHTML = `<img src="${esc(img.dataset.full)}" alt="${esc(img.alt)}">`;
@@ -250,12 +588,19 @@ view.addEventListener('click', e => {
 
 // ---------- router ----------
 async function route() {
-  const h = location.hash || '#/jobs';
-  if (h === '#/signin' || h === '#/signup') return renderAuth(h === '#/signup' ? 'signup' : 'signin');
+  const h = location.hash || '#/projects';
+  let m;
+  if ((m = h.match(/^#\/invite\/([A-Za-z0-9_-]+)$/))) return renderAuth('invite', m[1]);
+  if (h === '#/signin' || h === '#/signup') return renderAuth(h.slice(2));
   if (!me) { try { me = (await api('/api/me')).user; } catch { return; } }
-  const m = h.match(/^#\/job\/(\d+)\/(chat|map)$/);
-  if (m) return renderJob(Number(m[1]), m[2]);
-  return renderJobs();
+  if ((m = h.match(/^#\/project\/(\d+)\/(chat|photos|supplies|orders)$/))) return renderProject(Number(m[1]), m[2]);
+  if (h === '#/orders') return renderOrders();
+  if (isAdmin()) {
+    if (h === '#/admin/supplies') return renderCatalog();
+    if (h === '#/admin/people') return renderPeople();
+    if (h === '#/admin/reports') return renderReports();
+  }
+  return renderProjects();
 }
 addEventListener('hashchange', route);
 route();
