@@ -174,6 +174,15 @@ test('a message or photo retried from the offline queue is stored once', async (
   assert.equal(all.filter((m) => m.body === 'Sent with no signal').length, 1);
 });
 
+test('the photo map shows located photos from the projects a person can open', async () => {
+  const b = (await B('/api/photos/map')).data.photos;
+  assert.equal(b.length, 2, 'the EXIF photo and the phone-located one'); assert.ok(b.every((p) => p.job_name === 'Riverside Medical' && p.lat != null));
+  assert.equal((await C('/api/photos/map')).data.photos.length, 0);
+  assert.equal((await A(`/api/photos/map?jobId=${job.id}&days=1`)).data.photos.length, 2);
+  assert.equal((await A('/api/photos/map?jobId=99999')).data.photos.length, 0);
+  assert.equal((await fetch(`${base}/api/photos/map`)).status, 401);
+});
+
 let rebar, cement;
 test('admin manages the supplies catalog, with images and a CSV import', async () => {
   assert.equal((await B('/api/admin/supplies', { method: 'POST', body: { name: 'X', reference: 'X1' } })).status, 403);
@@ -253,6 +262,143 @@ test('admin reports cover users, projects, supplies and orders', async () => {
   const rm = r.projects.find((p) => p.name === 'Riverside Medical'); assert.equal(rm.orders, 3); assert.equal(rm.members, 2);
   const cem = r.supplies.find((x) => x.reference === 'CEM-94'); assert.equal(cem.qty_ordered, 17); assert.equal(cem.qty_approved, 12); assert.equal(cem.orders, 2);
   assert.equal(r.months[0].orders, 3);
+});
+
+test('daily reports: voice to text, AI sorting and drafting, drafts and submitting', async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const url = `/api/jobs/${job.id}/reports/${today}/mine`;
+  assert.equal((await B(url)).data.report, null);
+  assert.equal((await B(url, { method: 'PUT', body: { workDone: '', submit: true } })).status, 400, 'an empty report cannot be submitted');
+  const d = await B(url, { method: 'PUT', body: { weather: 'Dry', crewCount: '6', workDone: '- Formwork level 3', transcript: 'formwork' } });
+  assert.equal(d.status, 200); assert.equal(d.data.report.status, 'draft'); assert.equal(d.data.report.crewCount, 6);
+  assert.equal((await A(`/api/jobs/${job.id}/reports`)).data.reports.length, 0, 'drafts are private to their author');
+  assert.equal((await B(`/api/jobs/${job.id}/reports`)).data.reports.length, 1);
+  assert.equal((await C(url)).status, 404);
+  assert.equal((await B(`/api/jobs/${job.id}/reports/2026-13-45/mine`, { method: 'PUT', body: { workDone: 'x' } })).status, 400);
+
+  // Voice: the recording becomes text, then the text is sorted into the report's sections.
+  const fd = new FormData(); fd.append('audio', new Blob([new Uint8Array(4000)], { type: 'audio/webm' }), 'r.webm');
+  const t = await B(`/api/jobs/${job.id}/reports/transcribe`, { method: 'POST', form: fd });
+  assert.equal(t.status, 200); assert.match(t.data.text, /Poured the east slab/);
+  const tiny = new FormData(); tiny.append('audio', new Blob([new Uint8Array(10)], { type: 'audio/webm' }), 'r.webm');
+  assert.equal((await B(`/api/jobs/${job.id}/reports/transcribe`, { method: 'POST', form: tiny })).status, 400);
+  const s = await B(`/api/jobs/${job.id}/reports/structure`, { method: 'POST', body: { transcript: t.data.text, current: { weather: 'Dry' } } });
+  assert.equal(s.status, 200); assert.equal(s.data.fields.crewCount, 5); assert.match(s.data.fields.workDone, /Poured the east slab/);
+  assert.match(s.data.fields.workDone, /already contains/, 'the current report is passed to the AI so it is kept');
+
+  // AI agent: drafts the day's report from the chat, photos and orders.
+  const from = new Date(Date.now() - 12 * 3600e3).toISOString(), to = new Date(Date.now() + 12 * 3600e3).toISOString();
+  const dr = await B(`/api/jobs/${job.id}/reports/draft`, { method: 'POST', body: { from, to } });
+  assert.equal(dr.status, 200); assert.ok(dr.data.sources.messages > 0 && dr.data.sources.photos > 0 && dr.data.sources.orders > 0);
+  assert.match(dr.data.fields.workDone, /Pour moved to 7:00/);
+  assert.equal((await B(`/api/jobs/${job.id}/reports/draft`, { method: 'POST', body: { from: '2020-01-01T00:00:00Z', to: '2020-01-02T00:00:00Z' } })).status, 422);
+  assert.equal((await B(`/api/jobs/${job.id}/reports/draft`, { method: 'POST', body: { from: to, to: from } })).status, 400);
+
+  const lb = await live(A, job.id);
+  const sub = await B(url, { method: 'PUT', body: { ...s.data.fields, submit: true } });
+  assert.equal(sub.data.report.status, 'submitted'); assert.ok(sub.data.report.submittedAt);
+  assert.ok(await until(() => lb.inbox.find((e) => e.type === 'message' && /submitted the daily report/.test(e.message.body))));
+  lb.ws.close();
+  const again = await B(url, { method: 'PUT', body: { ...s.data.fields, notes: 'Added later' } });
+  assert.equal(again.data.report.status, 'submitted', 'editing a submitted report keeps it submitted');
+  assert.equal((await B(url, { method: 'DELETE' })).status, 409, 'a submitted report cannot be deleted');
+  assert.equal((await A(`/api/jobs/${job.id}/reports?date=${today}`)).data.reports[0].notes, 'Added later');
+});
+
+test('crew schedule: admins plan people on projects by day, people see their week', async () => {
+  const users = (await A('/api/admin/users')).data.users;
+  const marco = users.find((u) => u.name === 'Marco'), outsider = users.find((u) => u.name === 'Outsider');
+  const other = (await A('/api/jobs')).data.jobs.find((j) => j.name === 'Oak Street');
+  const mon = '2027-01-04', days = ['2027-01-04', '2027-01-05', '2027-01-06'];
+  assert.equal((await B('/api/schedule', { method: 'POST', body: { jobId: job.id, userIds: [marco.id], dates: days } })).status, 403);
+  assert.equal((await A('/api/schedule', { method: 'POST', body: { jobId: job.id, userIds: [marco.id], dates: days, start: '15:00', end: '07:00' } })).status, 400);
+  assert.equal((await A('/api/schedule', { method: 'POST', body: { jobId: job.id, userIds: [], dates: days } })).status, 400);
+  const p = await A('/api/schedule', { method: 'POST', body: { jobId: job.id, userIds: [marco.id, outsider.id], dates: days, start: '07:00', end: '15:30', note: 'Slab week' } });
+  assert.equal(p.status, 201); assert.equal(p.data.shifts.length, 6);
+  // Planning someone on a project gives them access to it.
+  assert.equal((await C(`/api/jobs/${job.id}`)).status, 200);
+  const o = await A('/api/schedule', { method: 'POST', body: { jobId: other.id, userIds: [marco.id], dates: ['2027-01-07'] } });
+  assert.equal(o.status, 201);
+  const range = `/api/schedule?from=${mon}&to=2027-01-10`;
+  assert.equal((await A(range)).data.shifts.length, 7);
+  const mine = (await B(range)).data.shifts;
+  assert.equal(mine.length, 7, 'Marco sees his days and who works with him');
+  const cs = (await C(range)).data.shifts;
+  assert.ok(cs.every((x) => x.job.id === job.id), 'people only see the schedule of their own projects');
+  assert.equal((await A('/api/schedule?from=2027-01-01&to=2027-06-01')).status, 400);
+  // Re-planning the same person and day updates it instead of doubling it.
+  await A('/api/schedule', { method: 'POST', body: { jobId: job.id, userIds: [marco.id], dates: ['2027-01-04'], start: '06:00', end: '14:00' } });
+  const day1 = (await A(`/api/schedule?from=${mon}&to=${mon}`)).data.shifts.filter((x) => x.user.id === marco.id);
+  assert.equal(day1.length, 1); assert.equal(day1[0].start, '06:00');
+  const moved = await A(`/api/schedule/${day1[0].id}`, { method: 'PATCH', body: { note: 'Bring the laser level' } });
+  assert.equal(moved.data.shift.note, 'Bring the laser level'); assert.equal(moved.data.shift.start, '06:00');
+  const thu = (await A('/api/schedule?from=2027-01-07&to=2027-01-07')).data.shifts[0];
+  assert.equal((await A(`/api/schedule/${day1[0].id}`, { method: 'PATCH', body: { jobId: other.id } })).status, 200);
+  assert.equal((await A(`/api/schedule/${thu.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await A(`/api/schedule/${thu.id}`, { method: 'DELETE' })).status, 404);
+  const cp = await A('/api/schedule/copy-week', { method: 'POST', body: { from: mon, to: '2027-01-11' } });
+  assert.equal(cp.data.copied, 6);
+  assert.equal((await A('/api/schedule/copy-week', { method: 'POST', body: { from: mon, to: '2027-01-11' } })).data.copied, 0, 'copying twice adds nothing');
+  assert.equal((await A('/api/schedule?from=2027-01-11&to=2027-01-17')).data.shifts.length, 6);
+});
+
+test('translation: people pick a language, messages are translated once and cached', async () => {
+  assert.equal((await B('/api/me', { method: 'PATCH', body: { language: 'xx' } })).status, 400);
+  const me = await B('/api/me', { method: 'PATCH', body: { language: 'es', autoTranslate: true } });
+  assert.equal(me.data.user.language, 'es'); assert.equal(me.data.user.autoTranslate, true);
+  assert.equal((await B('/api/me')).data.user.language, 'es');
+  const login = await client()('/api/auth/login', { method: 'POST', body: { email: 'marco@site.test', password: 'password2' } });
+  assert.equal(login.data.user.language, 'es');
+  const msgs = (await B(`/api/jobs/${job.id}/messages?limit=100`)).data.messages;
+  const text = msgs.find((m) => m.kind === 'text'), sys = msgs.find((m) => m.kind === 'system');
+  const t = await B(`/api/jobs/${job.id}/translate`, { method: 'POST', body: { ids: [text.id, sys.id, 999999], to: 'es' } });
+  assert.equal(t.status, 200); assert.deepEqual(Object.keys(t.data.translations), [String(text.id)], 'system messages and other projects are skipped');
+  assert.equal(t.data.translations[text.id].text, `[es] ${text.body}`);
+  const oak = (await A('/api/jobs')).data.jobs.find((j) => j.name === 'Oak Street');
+  assert.equal((await C(`/api/jobs/${oak.id}/translate`, { method: 'POST', body: { ids: [text.id], to: 'es' } })).status, 404);
+  const rt = await A(`/api/jobs/${job.id}/translate-text`, { method: 'POST', body: { text: 'Poured the slab', to: 'fr' } });
+  assert.equal(rt.data.text, '[fr] Poured the slab');
+  await B('/api/me', { method: 'PATCH', body: { language: '', autoTranslate: false } });
+});
+
+test('integrations: read-only API keys, webhooks and CSV exports', async () => {
+  assert.equal((await B('/api/admin/api-keys', { method: 'POST', body: { name: 'X' } })).status, 403);
+  const k = await A('/api/admin/api-keys', { method: 'POST', body: { name: 'QuickBooks' } });
+  assert.equal(k.status, 201); const key = k.data.key.secret; assert.match(key, /^gl_/);
+  const withKey = (p, opts = {}) => fetch(base + p, { ...opts, headers: { Authorization: `Bearer ${key}`, ...(opts.headers || {}) } });
+  const jobsRes = await withKey('/api/jobs'); assert.equal(jobsRes.status, 200); assert.equal((await jobsRes.json()).jobs.length, 2);
+  assert.equal((await withKey(`/api/jobs/${job.id}/messages`)).status, 200);
+  assert.equal((await withKey(`/api/jobs/${job.id}/reports`)).status, 200);
+  assert.equal((await withKey('/api/schedule?from=2027-01-04&to=2027-01-10')).status, 200);
+  assert.equal((await withKey('/api/orders')).status, 200);
+  assert.equal((await withKey('/api/admin/users')).status, 403, 'keys only open routes meant for other apps');
+  assert.equal((await withKey(`/api/jobs/${job.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"body":"x"}' })).status, 403, 'keys cannot write');
+  assert.equal((await fetch(`${base}/api/jobs`, { headers: { Authorization: 'Bearer gl_notarealkeynotarealkey00' } })).status, 401);
+  const tsv = await withKey('/api/export/timesheet.csv?from=2027-01-01&to=2027-01-31');
+  assert.equal(tsv.status, 200); assert.match(tsv.headers.get('content-type'), /text\/csv/);
+  const lines = (await tsv.text()).replace(/^\uFEFF/, '').trim().split('\r\n');
+  assert.equal(lines[0], 'Date,Person,Email,Project,Start,End,Planned hours,Note');
+  assert.ok(lines.some((l) => /Marco/.test(l) && /8\.00/.test(l)), 'planned hours are worked out from start and end');
+  const repCsv = new TextDecoder().decode((await A('/api/export/reports.csv')).bytes);
+  assert.match(repCsv, /Added later/);
+  assert.equal((await B('/api/export/reports.csv')).status, 403);
+  const ord = new TextDecoder().decode((await A('/api/export/orders.csv')).bytes);
+  assert.match(ord, /RB-04/); assert.match(ord, /,13\.00,40,520\.00/, 'line totals use the supply price');
+  assert.match(new TextDecoder().decode((await A('/api/export/photos.csv')).bytes), /East edge/);
+  const keys = (await A('/api/admin/api-keys')).data.keys;
+  assert.equal(keys.length, 1); assert.equal(keys[0].secret, undefined, 'a key is shown only once');
+  await A(`/api/admin/api-keys/${keys[0].id}`, { method: 'DELETE' });
+  assert.equal((await withKey('/api/jobs')).status, 401, 'a deleted key stops working');
+
+  assert.equal((await A('/api/admin/webhooks', { method: 'POST', body: { url: 'http://insecure.test/hook' } })).status, 400);
+  assert.equal((await A('/api/admin/webhooks', { method: 'POST', body: { url: 'https://hooks.example.test/x', events: ['nope'] } })).status, 400);
+  const h = await A('/api/admin/webhooks', { method: 'POST', body: { url: 'https://hooks.example.test/x', events: ['report.submitted', 'order.created'] } });
+  assert.equal(h.status, 201); assert.deepEqual(h.data.webhook.events, ['report.submitted', 'order.created']); assert.match(h.data.webhook.secret, /^whsec_/);
+  const t = await A(`/api/admin/webhooks/${h.data.webhook.id}/test`, { method: 'POST' });
+  assert.equal(t.status, 200); assert.ok(t.data.error, 'an unreachable address is reported, not thrown');
+  assert.ok((await A('/api/admin/webhooks')).data.webhooks[0].lastError);
+  assert.equal((await A(`/api/admin/webhooks/${h.data.webhook.id}`, { method: 'PATCH', body: { active: false } })).data.webhook.active, false);
+  assert.equal((await A(`/api/admin/webhooks/${h.data.webhook.id}`, { method: 'DELETE' })).status, 200);
 });
 
 test('sign-in is rate limited after repeated failures', async () => {

@@ -247,6 +247,7 @@ function msgEl(m) {
   if (m.clientId) el.dataset.cid = m.clientId;
   if (m.kind === 'system') { el.textContent = m.body; return el; }
   el.innerHTML = `${mine ? '' : `<div class="who">${esc(m.user.name)}</div>`}<div class="b">${m.photo ? `<img src="${esc(m.photo.url)}" alt="Photo from ${esc(m.user.name)}" loading="lazy" data-full="${esc(m.photo.url)}">` : ''}${esc(m.body)}${m.photo ? `<div class="loc">${m.photo.lat != null ? `Located ${m.photo.source === 'exif' ? 'from photo' : 'from phone'}` : 'No location'}</div>` : ''}</div><div class="t">${time(m.createdAt)}</div>`;
+  if (!mine && typeof m.id === 'number') GL.hooks.messageEl.forEach(f => f(el, m));
   return el;
 }
 function addMessage(m, isLive) {
@@ -562,7 +563,7 @@ async function renderReports() {
     months: { title: 'Orders by month', cols: [['Month', m => new Date(m.month + '-15').toLocaleDateString([], { month: 'long', year: 'numeric' })], ['Orders', 'orders', 1], ['Approved', 'approved', 1], ['Rejected', 'rejected', 1], ['Waiting', 'pending', 1]] },
   };
   const val = (row, c) => typeof c[1] === 'function' ? c[1](row) : row[c[1]];
-  view.innerHTML = `<div class="pad"><div class="tiles">${tiles.map(x => `<div class="tile"><b>${esc(x[1])}</b><span>${esc(x[0])}${x[2] ? `<br>${esc(x[2])}` : ''}</span></div>`).join('')}</div>
+  view.innerHTML = `<div class="pad"><a class="btn alt" href="#/admin/integrations" style="margin:0 0 14px">Exports and connections to other apps</a><div class="tiles">${tiles.map(x => `<div class="tile"><b>${esc(x[1])}</b><span>${esc(x[0])}${x[2] ? `<br>${esc(x[2])}` : ''}</span></div>`).join('')}</div>
     ${Object.entries(tables).map(([k, tb]) => `<div class="row" style="margin:22px 0 8px"><h2 style="font-size:24px">${tb.title}</h2><button class="btn sm ghost" data-csv="${k}">Download CSV</button></div>
       ${r[k].length ? `<div class="scroll"><table><thead><tr>${tb.cols.map(c => `<th${c[2] ? ' class="n"' : ''}>${c[0]}</th>`).join('')}</tr></thead>
       <tbody>${r[k].map(row => `<tr>${tb.cols.map(c => `<td${c[2] ? ' class="n"' : ''}>${esc(val(row, c))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="muted">Nothing yet.</p>'}`).join('')}</div>`;
@@ -724,7 +725,8 @@ window.GL = {
   addRoute(re, render, opts = {}) { extraRoutes.push({ re, render, ...opts }); },
   addNav(item) { ICON[item.key] = item.icon; extraNav.push(item); },
   addTab(key, label, render, at = TABS.length) { TABS.splice(at, 0, [key, label]); extraTabs[key] = render; },
-  hooks: { signout: [], outbox: [], projects: [] },
+  hooks: { signout: [], outbox: [], projects: [], messageEl: [] },
+  setMe(u) { me = { ...me, ...u }; localStorage.setItem('gl-me', JSON.stringify(me)); },
   outboxCount: async () => (await outbox.all()).length,
 };
 

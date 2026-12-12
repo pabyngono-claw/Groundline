@@ -8,6 +8,11 @@ import { roleIn, room, MSG_SELECT, shapeMessage, postMessage, serveObject, clien
 import { signupWithInvite } from './admin.js';
 import './supplies.js';
 import './orders.js';
+import './map.js';
+import './reports.js';
+import './schedule.js';
+import './translate.js';
+import { keyUser } from './integrations.js';
 export { JobRoom } from './room.js';
 
 const COOKIE = 'gl_session';
@@ -25,12 +30,12 @@ async function sessionCookie(env, url, user) {
 async function currentUser(req, env, ctx) {
   const p = await verifyToken(readCookie(req.headers.get('Cookie'), COOKIE), secretOf(env));
   if (!p) return null;
-  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, last_seen_at FROM users WHERE id = ?').bind(p.uid).first();
+  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, last_seen_at, language, auto_translate FROM users WHERE id = ?').bind(p.uid).first();
   if (!u || u.disabled) return null;
   if (!u.last_seen_at || Date.now() - Date.parse(u.last_seen_at) > 3600e3) {
     ctx.waitUntil(env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(now(), u.id).run());
   }
-  return { id: u.id, email: u.email, name: u.name, role: u.role };
+  return { id: u.id, email: u.email, name: u.name, role: u.role, language: u.language, autoTranslate: !!u.auto_translate };
 }
 
 // ---------- sign-in ----------
@@ -65,7 +70,7 @@ route('POST', '/api/auth/login', async (req, env, ctx, { url }) => {
   const key = `${ip}|${email.toLowerCase()}`, t = Date.now(), WINDOW = 15 * 60e3;
   const f = await env.DB.prepare('SELECT n, first_at FROM login_failures WHERE key = ?').bind(key).first();
   if (f && f.n >= 10 && t - f.first_at < WINDOW) throw new HttpError(429, 'Too many tries. Wait 15 minutes and try again.');
-  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, pw_hash FROM users WHERE email = ?').bind(email).first();
+  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, pw_hash, language, auto_translate FROM users WHERE email = ?').bind(email).first();
   const ok = await verifyPassword(pw, u ? u.pw_hash : DUMMY_HASH);
   if (!u || !ok) {
     await env.DB.prepare(`INSERT INTO login_failures (key, n, first_at) VALUES (?1, 1, ?2)
@@ -75,7 +80,7 @@ route('POST', '/api/auth/login', async (req, env, ctx, { url }) => {
   }
   if (u.disabled) throw new HttpError(403, 'This account has been turned off. Contact your admin.');
   await env.DB.prepare('DELETE FROM login_failures WHERE key = ?').bind(key).run();
-  const user = { id: u.id, email: u.email, name: u.name, role: u.role };
+  const user = { id: u.id, email: u.email, name: u.name, role: u.role, language: u.language, autoTranslate: !!u.auto_translate };
   return json({ user }, 200, { 'Set-Cookie': await sessionCookie(env, url, user) });
 }, { public: true });
 
@@ -93,7 +98,7 @@ route('GET', '/api/jobs', async (req, env, ctx, { user }) => {
     LEFT JOIN messages lm ON lm.id = (SELECT MAX(id) FROM messages WHERE job_id = j.id)
     ORDER BY COALESCE(lm.created_at, j.created_at) DESC`).bind(...(admin ? [] : [user.id])).all();
   return json({ jobs: results });
-});
+}, { key: true });
 
 route('POST', '/api/jobs', async (req, env, ctx, { user }) => {
   const b = await readJson(req);
@@ -111,7 +116,7 @@ route('GET', '/api/jobs/(\\d+)', async (req, env, ctx, { jobId, role }) => {
   const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.email, u.role AS account_role, m.role
     FROM members m JOIN users u ON u.id = m.user_id WHERE m.job_id = ? AND u.disabled = 0 ORDER BY u.name`).bind(jobId).all();
   return json({ job, members: results, role });
-}, { member: true });
+}, { member: true, key: true });
 
 // ---------- messages ----------
 route('GET', '/api/jobs/(\\d+)/messages', async (req, env, ctx, { jobId, url }) => {
@@ -124,7 +129,7 @@ route('GET', '/api/jobs/(\\d+)/messages', async (req, env, ctx, { jobId, url }) 
   const before = Number(url.searchParams.get('before')) || Number.MAX_SAFE_INTEGER;
   const { results } = await env.DB.prepare(`${MSG_SELECT} WHERE m.job_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?`).bind(jobId, before, limit).all();
   return json({ messages: results.reverse().map(shapeMessage) });
-}, { member: true });
+}, { member: true, key: true });
 
 route('POST', '/api/jobs/(\\d+)/messages', async (req, env, ctx, { user, jobId }) => {
   const b = await readJson(req);
@@ -167,13 +172,13 @@ route('GET', '/api/jobs/(\\d+)/photos', async (req, env, ctx, { jobId }) => {
       (SELECT body FROM messages WHERE photo_id = p.id LIMIT 1) AS caption
     FROM photos p JOIN users u ON u.id = p.user_id WHERE p.job_id = ? ORDER BY p.id DESC`).bind(jobId).all();
   return json({ photos: results.map((p) => ({ ...p, url: `/api/photos/${p.id}` })) });
-}, { member: true });
+}, { member: true, key: true });
 
 route('GET', '/api/photos/(\\d+)', async (req, env, ctx, { user, params }) => {
   const p = await env.DB.prepare('SELECT job_id, r2_key, mime FROM photos WHERE id = ?').bind(Number(params[0])).first();
   if (!p || !(await roleIn(env, p.job_id, user))) throw new HttpError(404, 'Photo not found.');
   return serveObject(env, p.r2_key, p.mime);
-});
+}, { key: true });
 
 route('GET', '/api/jobs/(\\d+)/live', async (req, env, ctx, { user, jobId }) => {
   if (req.headers.get('Upgrade') !== 'websocket') throw new HttpError(426, 'Expected a WebSocket.');
@@ -194,7 +199,13 @@ export default {
       if (!r) throw new HttpError(404, 'Not found.');
       const params = url.pathname.match(r.re).slice(1);
       const c = { url, params };
-      if (!r.public) {
+      const bearer = (req.headers.get('Authorization') || '').match(/^Bearer\s+(\S+)$/i);
+      if (bearer && !r.public) {
+        // Other software reads Groundline with an API key. Keys are read-only and only work on routes marked key.
+        if (!r.key || req.method !== 'GET') throw new HttpError(403, 'API keys can only read. This request needs a signed-in person.');
+        c.user = await keyUser(env, ctx, bearer[1]);
+        if (!c.user) throw new HttpError(401, 'That API key is not valid. Create a new one under Reports > Exports and connections.');
+      } else if (!r.public) {
         c.user = await currentUser(req, env, ctx);
         if (!c.user) throw new HttpError(401, 'Please sign in.');
         if (r.admin && c.user.role !== 'admin') throw new HttpError(403, 'Only an admin can do this.');
