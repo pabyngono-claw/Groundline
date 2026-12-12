@@ -17,7 +17,7 @@ const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
 const mig = spawnSync(npx, ['wrangler', 'd1', 'migrations', 'apply', 'groundline', '--local', '-c', 'wrangler.test.json', '--persist-to', persist], { env, encoding: 'utf8' });
 if (mig.status !== 0) { console.error(mig.stdout, mig.stderr); process.exit(1); }
 
-const dev = spawn(npx, ['wrangler', 'dev', '-c', 'wrangler.test.json', '--port', port, '--persist-to', persist, '--var', 'JWT_SECRET:test-secret-0123456789abcdef0123456789abcdef', '--show-interactive-dev-session=false'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+const dev = spawn(npx, ['wrangler', 'dev', '-c', 'wrangler.test.json', '--port', port, '--persist-to', persist, '--var', 'JWT_SECRET:test-secret-0123456789abcdef0123456789abcdef', '--var', 'TEST_FAKE_AI:1', '--show-interactive-dev-session=false'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
 let log = '';
 dev.stdout.on('data', (d) => { log += d; });
 dev.stderr.on('data', (d) => { log += d; });

@@ -264,6 +264,47 @@ test('admin reports cover users, projects, supplies and orders', async () => {
   assert.equal(r.months[0].orders, 3);
 });
 
+test('daily reports: voice to text, AI sorting and drafting, drafts and submitting', async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const url = `/api/jobs/${job.id}/reports/${today}/mine`;
+  assert.equal((await B(url)).data.report, null);
+  assert.equal((await B(url, { method: 'PUT', body: { workDone: '', submit: true } })).status, 400, 'an empty report cannot be submitted');
+  const d = await B(url, { method: 'PUT', body: { weather: 'Dry', crewCount: '6', workDone: '- Formwork level 3', transcript: 'formwork' } });
+  assert.equal(d.status, 200); assert.equal(d.data.report.status, 'draft'); assert.equal(d.data.report.crewCount, 6);
+  assert.equal((await A(`/api/jobs/${job.id}/reports`)).data.reports.length, 0, 'drafts are private to their author');
+  assert.equal((await B(`/api/jobs/${job.id}/reports`)).data.reports.length, 1);
+  assert.equal((await C(url)).status, 404);
+  assert.equal((await B(`/api/jobs/${job.id}/reports/2026-13-45/mine`, { method: 'PUT', body: { workDone: 'x' } })).status, 400);
+
+  // Voice: the recording becomes text, then the text is sorted into the report's sections.
+  const fd = new FormData(); fd.append('audio', new Blob([new Uint8Array(4000)], { type: 'audio/webm' }), 'r.webm');
+  const t = await B(`/api/jobs/${job.id}/reports/transcribe`, { method: 'POST', form: fd });
+  assert.equal(t.status, 200); assert.match(t.data.text, /Poured the east slab/);
+  const tiny = new FormData(); tiny.append('audio', new Blob([new Uint8Array(10)], { type: 'audio/webm' }), 'r.webm');
+  assert.equal((await B(`/api/jobs/${job.id}/reports/transcribe`, { method: 'POST', form: tiny })).status, 400);
+  const s = await B(`/api/jobs/${job.id}/reports/structure`, { method: 'POST', body: { transcript: t.data.text, current: { weather: 'Dry' } } });
+  assert.equal(s.status, 200); assert.equal(s.data.fields.crewCount, 5); assert.match(s.data.fields.workDone, /Poured the east slab/);
+  assert.match(s.data.fields.workDone, /already contains/, 'the current report is passed to the AI so it is kept');
+
+  // AI agent: drafts the day's report from the chat, photos and orders.
+  const from = new Date(Date.now() - 12 * 3600e3).toISOString(), to = new Date(Date.now() + 12 * 3600e3).toISOString();
+  const dr = await B(`/api/jobs/${job.id}/reports/draft`, { method: 'POST', body: { from, to } });
+  assert.equal(dr.status, 200); assert.ok(dr.data.sources.messages > 0 && dr.data.sources.photos > 0 && dr.data.sources.orders > 0);
+  assert.match(dr.data.fields.workDone, /Pour moved to 7:00/);
+  assert.equal((await B(`/api/jobs/${job.id}/reports/draft`, { method: 'POST', body: { from: '2020-01-01T00:00:00Z', to: '2020-01-02T00:00:00Z' } })).status, 422);
+  assert.equal((await B(`/api/jobs/${job.id}/reports/draft`, { method: 'POST', body: { from: to, to: from } })).status, 400);
+
+  const lb = await live(A, job.id);
+  const sub = await B(url, { method: 'PUT', body: { ...s.data.fields, submit: true } });
+  assert.equal(sub.data.report.status, 'submitted'); assert.ok(sub.data.report.submittedAt);
+  assert.ok(await until(() => lb.inbox.find((e) => e.type === 'message' && /submitted the daily report/.test(e.message.body))));
+  lb.ws.close();
+  const again = await B(url, { method: 'PUT', body: { ...s.data.fields, notes: 'Added later' } });
+  assert.equal(again.data.report.status, 'submitted', 'editing a submitted report keeps it submitted');
+  assert.equal((await B(url, { method: 'DELETE' })).status, 409, 'a submitted report cannot be deleted');
+  assert.equal((await A(`/api/jobs/${job.id}/reports?date=${today}`)).data.reports[0].notes, 'Added later');
+});
+
 test('sign-in is rate limited after repeated failures', async () => {
   const D = client(); let last;
   for (let i = 0; i < 11; i++) last = await D('/api/auth/login', { method: 'POST', body: { email: 'marco@site.test', password: 'nope-nope' } });
