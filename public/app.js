@@ -29,7 +29,7 @@ async function api(path, opts = {}) {
   let res;
   try { res = await fetch(path, o); } catch { throw new Error('No connection. Check your signal and try again.'); }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !path.startsWith('/api/auth')) { me = null; closeLive(); go('#/signin'); throw new Error(data.error || 'Please sign in.'); }
+  if (res.status === 401 && !path.startsWith('/api/auth')) { me = null; localStorage.removeItem('gl-me'); closeLive(); go('#/signin'); throw new Error(data.error || 'Please sign in.'); }
   if (!res.ok) throw new Error(data.error || 'Something went wrong.');
   return data;
 }
@@ -73,11 +73,17 @@ const ICON = {
   people: '<path d="M16 11a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm-8 0a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/>',
   reports: '<path d="M5 9h3v10H5zm5.5-4h3v14h-3zM16 13h3v6h-3z"/>',
 };
+// Extra screens from feature scripts (public/js/*.js) add themselves here through GL.addNav.
+const extraNav = [];
 function showNav(active, pending = 0) {
-  const items = [['projects', 'Projects'], ['orders', isAdmin() ? 'Approvals' : 'Orders']];
-  if (isAdmin()) items.push(['supplies', 'Supplies'], ['people', 'People'], ['reports', 'Reports']);
   const href = k => k === 'projects' || k === 'orders' ? `#/${k}` : `#/admin/${k}`;
-  nav.innerHTML = items.map(([k, label]) => `<a href="${href(k)}" ${k === active ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICON[k]}</svg>${label}${k === 'orders' && pending ? `<span class="dot">${pending}</span>` : ''}</a>`).join('');
+  const items = [['projects', 'Projects', href('projects')], ['orders', isAdmin() ? 'Approvals' : 'Orders', href('orders')]];
+  for (const n of extraNav) if (!n.admin && !(n.adminLabel && isAdmin())) items.push([n.key, n.label, n.href]);
+  if (isAdmin()) {
+    items.push(['supplies', 'Supplies', href('supplies')], ['people', 'People', href('people')], ['reports', 'Reports', href('reports')]);
+    for (const n of extraNav) if (n.admin || n.adminLabel) items.splice(n.adminAt ?? items.length, 0, [n.key, n.adminLabel || n.label, n.adminHref || n.href]);
+  }
+  nav.innerHTML = items.map(([k, label, h]) => `<a href="${h}" ${k === active ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICON[k]}</svg>${label}${k === 'orders' && pending ? `<span class="dot">${pending}</span>` : ''}</a>`).join('');
   nav.hidden = false;
 }
 const brandTop = (title, right = '') => { top.innerHTML = `<img class="logo" src="/icon.svg" alt=""><h1>${esc(title)}</h1>${right}`; };
@@ -138,7 +144,7 @@ async function renderAuth(mode, token) {
       if (up) body.name = $('#nm').value;
       if (mode === 'invite') body.invite = token;
       me = (await api(up ? '/api/auth/signup' : '/api/auth/login', { method: 'POST', body })).user;
-      go('#/projects');
+      localStorage.setItem('gl-me', JSON.stringify(me)); flushOutbox(); go('#/projects');
     } catch (er) { $('#ae').textContent = er.message; } finally { b.disabled = false; }
   };
   (up && !inv?.name ? $('#nm') : inv?.email ? $('#pw') : $('#em')).focus();
@@ -147,7 +153,7 @@ async function renderAuth(mode, token) {
 // ---------- projects list ----------
 async function renderProjects() {
   screen('projects', 'Projects', `<button class="chip" id="out">Sign out</button>`);
-  $('#out').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => {}); me = null; go('#/signin'); };
+  $('#out').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => {}); me = null; localStorage.removeItem('gl-me'); GL.hooks.signout.forEach(f => f()); go('#/signin'); };
   view.innerHTML = '<div class="pad"><p class="empty">Loading projects</p></div>';
   try { jobs = (await api('/api/jobs')).jobs; } catch (e) { view.innerHTML = `<div class="pad err">${esc(e.message)}</div>`; return; }
   const pending = jobs.reduce((a, j) => a + j.pending_orders, 0);
@@ -158,6 +164,7 @@ async function renderProjects() {
       <div><h3>${esc(j.name)}</h3><p>${j.last_at ? esc(j.last_kind === 'photo' && !j.last_body ? 'Photo' : j.last_body) : esc(j.address || 'No messages yet')}</p>
       <p>${j.member_count} ${j.member_count === 1 ? 'person' : 'people'}${j.pending_orders ? ` · <b style="color:var(--ort)">${j.pending_orders} order${j.pending_orders > 1 ? 's' : ''} waiting</b>` : ''}</p></div></a>`).join('')
       : `<div class="empty"><h2 style="font-size:28px;color:var(--ink)">No projects yet</h2><p>${isAdmin() ? 'Create your first project, then invite your crew from People.' : 'Your admin will add you to a project. It will show up here.'}</p></div>`}</div>`;
+  GL.hooks.projects.forEach(f => f(view.firstElementChild));
   if (isAdmin()) $('#nj').onclick = () => sheet(`<h2>New project</h2><form class="sf"><label class="f" for="jn">Project name</label><input class="in" id="jn" required maxlength="120" placeholder="Riverside Medical, level 3">
     <label class="f" for="ja">Address (optional)</label><input class="in" id="ja" maxlength="200"><div class="err" role="alert"></div><button class="btn" type="submit">Create project</button></form>`,
     async s => { const { job } = await api('/api/jobs', { method: 'POST', body: { name: $('#jn', s).value, address: $('#ja', s).value } }); go(`#/project/${job.id}/chat`); });
@@ -165,6 +172,7 @@ async function renderProjects() {
 
 // ---------- one project ----------
 const TABS = [['chat', 'Chat'], ['photos', 'Photo map'], ['supplies', 'Supplies'], ['orders', 'Orders']];
+const extraTabs = {}; // tab key -> render function, from feature scripts
 async function renderProject(id, tab) {
   if (!cur || cur.id !== id) {
     try { const d = await api(`/api/jobs/${id}`); cur = { ...d.job, members: d.members, role: d.role }; }
@@ -180,6 +188,7 @@ async function renderProject(id, tab) {
   if (tab === 'photos') return renderMap();
   if (tab === 'supplies') return renderSuppliesTab();
   if (tab === 'orders') return renderOrdersTab();
+  if (extraTabs[tab]) return extraTabs[tab](cur);
   return renderChat();
 }
 
@@ -213,8 +222,9 @@ async function renderChat() {
     if (messages.length === 50) addMoreButton(box, messages[0].id);
     if (!messages.length) box.innerHTML = '<p class="empty" id="none">No messages yet. Say hello to the crew or post a photo.</p>';
     messages.forEach(m => addMessage(m, false));
+    await showWaiting(cur.id);
     pane.scrollTop = pane.scrollHeight;
-  } catch (e) { $h('#msgs').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  } catch (e) { $h('#msgs').innerHTML = `<p class="err">${esc(e.message)}</p>`; showWaiting(cur.id); }
 }
 function addMoreButton(box, beforeId) {
   const b = document.createElement('button'); b.className = 'link more'; b.textContent = 'Load earlier messages';
@@ -234,12 +244,15 @@ function msgEl(m) {
   const el = document.createElement('div');
   const mine = me && m.user.id === me.id;
   el.className = 'msg' + (m.kind === 'system' ? ' sys' : mine ? ' me' : ''); el.dataset.id = m.id;
+  if (m.clientId) el.dataset.cid = m.clientId;
   if (m.kind === 'system') { el.textContent = m.body; return el; }
   el.innerHTML = `${mine ? '' : `<div class="who">${esc(m.user.name)}</div>`}<div class="b">${m.photo ? `<img src="${esc(m.photo.url)}" alt="Photo from ${esc(m.user.name)}" loading="lazy" data-full="${esc(m.photo.url)}">` : ''}${esc(m.body)}${m.photo ? `<div class="loc">${m.photo.lat != null ? `Located ${m.photo.source === 'exif' ? 'from photo' : 'from phone'}` : 'No location'}</div>` : ''}</div><div class="t">${time(m.createdAt)}</div>`;
   return el;
 }
 function addMessage(m, isLive) {
-  const box = $('#msgs'); if (!box) return; if (!box || box.querySelector(`[data-id="${m.id}"]`)) return;
+  const box = $('#msgs'); if (!box) return;
+  if (m.clientId) box.querySelector(`.msg.pending[data-cid="${CSS.escape(m.clientId)}"]`)?.remove();
+  if (box.querySelector(`[data-id="${m.id}"]`)) return;
   $('#none')?.remove();
   const pane = $('#pane'); const atBottom = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 120;
   box.append(msgEl(m));
@@ -556,11 +569,101 @@ async function renderReports() {
   $$('[data-csv]').forEach(b => b.onclick = () => { const tb = tables[b.dataset.csv]; downloadCsv(`groundline-${b.dataset.csv}-${new Date().toISOString().slice(0, 10)}.csv`, [tb.cols.map(c => c[0]), ...r[b.dataset.csv].map(row => tb.cols.map(c => val(row, c)))]); });
 }
 
+// ---------- outbox: messages and photos wait here until there is signal ----------
+// Everything you send is saved on the phone first, then sent. With no signal it stays queued and goes out
+// automatically when the phone is back online. The server ignores repeats of the same clientId.
+const outbox = (() => {
+  let dbp = null;
+  const db = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('groundline', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('outbox', { keyPath: 'cid' });
+    r.onsuccess = () => res(r.result); r.onerror = () => { dbp = null; rej(r.error); };
+  }));
+  const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => {
+    const t = d.transaction('outbox', mode), req = fn(t.objectStore('outbox'));
+    t.oncomplete = () => res(req.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+  }); };
+  return {
+    put: it => tx('readwrite', st => st.put(it)),
+    remove: cid => tx('readwrite', st => st.delete(cid)),
+    all: async () => { try { return (await tx('readonly', st => st.getAll())).filter(it => me && it.userId === me.id).sort((a, b) => a.at - b.at); } catch { return []; } },
+  };
+})();
+const newCid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+const blobUrls = new Map();
+function pendingEl(it, state) {
+  let url = null;
+  if (it.blob) { url = blobUrls.get(it.cid); if (!url) { url = URL.createObjectURL(it.blob); blobUrls.set(it.cid, url); } }
+  const el = msgEl({ id: `p-${it.cid}`, clientId: it.cid, kind: it.kind, body: it.body, createdAt: new Date(it.at).toISOString(), user: { id: me.id, name: me.name }, photo: null });
+  el.classList.add('pending');
+  el.querySelector('.b').insertAdjacentHTML('afterbegin', url ? `<img src="${url}" alt="Your photo">` : '');
+  el.querySelector('.t').textContent = state;
+  return el;
+}
+function markPending(cid, state) { const el = $(`.msg.pending[data-cid="${CSS.escape(cid)}"] .t`); if (el) el.textContent = state; }
+function dropPending(cid) { $(`.msg.pending[data-cid="${CSS.escape(cid)}"]`)?.remove(); const u = blobUrls.get(cid); if (u) { blobUrls.delete(cid); setTimeout(() => URL.revokeObjectURL(u), 1000); } }
+async function showWaiting(jobId) {
+  const box = $('#msgs'); if (!box) return;
+  for (const it of await outbox.all()) {
+    if (it.jobId !== jobId || box.querySelector(`[data-cid="${CSS.escape(it.cid)}"]`)) continue;
+    $('#none')?.remove(); box.append(pendingEl(it, navigator.onLine ? 'Sending' : 'Waiting for signal'));
+  }
+}
+async function sendItem(it) {
+  let body, headers = {};
+  if (it.kind === 'photo') {
+    body = new FormData(); body.append('photo', it.blob, it.fileName || 'photo.jpg'); body.append('clientId', it.cid);
+    if (it.body) body.append('caption', it.body);
+    if (it.lat != null) { body.append('lat', it.lat); body.append('lng', it.lng); }
+  } else { body = JSON.stringify({ body: it.body, clientId: it.cid }); headers['Content-Type'] = 'application/json'; }
+  const res = await fetch(`/api/jobs/${it.jobId}/${it.kind === 'photo' ? 'photos' : 'messages'}`, { method: 'POST', body, headers, credentials: 'same-origin' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(data.error || 'Something went wrong.'); e.status = res.status; throw e; }
+  return data.message;
+}
+// A missing connection, a timeout, a busy server or an expired sign-in are worth retrying. Anything else is final.
+const retryable = e => !e.status || e.status === 401 || e.status === 408 || e.status === 429 || e.status >= 500;
+let flushing = null;
+function flushOutbox() {
+  if (flushing || !me) return flushing;
+  flushing = (async () => {
+    for (const it of await outbox.all()) {
+      markPending(it.cid, 'Sending');
+      try {
+        const m = await sendItem(it);
+        await outbox.remove(it.cid); dropPending(it.cid);
+        if (cur?.id === it.jobId) addMessage(m, true);
+      } catch (e) {
+        if (retryable(e)) { markPending(it.cid, 'Waiting for signal'); if (e.status === 401) { me = null; localStorage.removeItem('gl-me'); go('#/signin'); } break; }
+        await outbox.remove(it.cid); dropPending(it.cid);
+        toast(`Not sent: ${e.message}`);
+        if (cur?.id === it.jobId && it.kind === 'text' && !msgInput.value) msgInput.value = it.body;
+      }
+    }
+    GL.hooks.outbox.forEach(f => f());
+  })().finally(() => { flushing = null; });
+  return flushing;
+}
+async function queueAndSend(it) {
+  it = { cid: newCid(), userId: me.id, at: Date.now(), ...it };
+  if (cur?.id === it.jobId) { const box = $('#msgs'); if (box) { $('#none')?.remove(); box.append(pendingEl(it, 'Sending')); const pane = $('#pane'); pane.scrollTop = pane.scrollHeight; } }
+  try { await outbox.put(it); }
+  catch { // Private browsing or storage full: send directly without the safety net.
+    try { const m = await sendItem(it); dropPending(it.cid); if (cur?.id === it.jobId) addMessage(m, true); return 'sent'; }
+    catch (e) { dropPending(it.cid); throw e; }
+  }
+  await (flushing || Promise.resolve()); await flushOutbox();
+  return (await outbox.all()).some(x => x.cid === it.cid) ? 'queued' : 'sent';
+}
+addEventListener('online', () => flushOutbox());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flushOutbox(); });
+setInterval(() => { if (navigator.onLine) flushOutbox(); }, 30000);
+
 // ---------- chat composer ----------
 compose.onsubmit = async e => {
   e.preventDefault(); const body = msgInput.value.trim(); if (!body || !cur) return;
-  const jobId = cur.id; msgInput.value = '';
-  try { const r = await api(`/api/jobs/${jobId}/messages`, { method: 'POST', body: { body } }); if (cur?.id === jobId) addMessage(r.message, true); }
+  msgInput.value = '';
+  try { await queueAndSend({ jobId: cur.id, kind: 'text', body }); }
   catch (err) { toast(err.message); if (!msgInput.value) msgInput.value = body; }
 };
 msgInput.addEventListener('input', () => { if (live && live.ws.readyState === 1 && Date.now() - lastTyping > 2000) { lastTyping = Date.now(); live.ws.send('{"type":"typing"}'); } });
@@ -572,13 +675,12 @@ photoInput.onchange = async () => {
   const f = photoInput.files[0]; photoInput.value = ''; if (!f || !cur) return;
   if (f.size > 15 * 1024 * 1024) return toast('Photos can be up to 15 MB.');
   const jobId = cur.id, caption = msgInput.value.trim();
-  toast('Uploading photo');
+  msgInput.value = '';
   const pos = await devicePosition();
-  const fd = new FormData(); fd.append('photo', f); if (caption) fd.append('caption', caption);
-  if (pos) { fd.append('lat', pos.latitude); fd.append('lng', pos.longitude); }
-  try { const { message } = await api(`/api/jobs/${jobId}/photos`, { method: 'POST', body: fd }); msgInput.value = ''; if (cur?.id === jobId) addMessage(message, true);
-    toast(message.photo.lat != null ? 'Photo posted with its location' : 'Photo posted. Turn on location to place it on the map.'); }
-  catch (e) { toast(e.message); }
+  try {
+    const r = await queueAndSend({ jobId, kind: 'photo', body: caption, blob: f, fileName: f.name, lat: pos ? pos.latitude : null, lng: pos ? pos.longitude : null });
+    if (r === 'queued') toast('No signal. The photo will send when you are back online.');
+  } catch (e) { toast(e.message); }
 };
 view.addEventListener('click', e => {
   const img = e.target.closest('img[data-full]'); if (!img) return;
@@ -592,9 +694,19 @@ async function route() {
   let m;
   if ((m = h.match(/^#\/invite\/([A-Za-z0-9_-]+)$/))) return renderAuth('invite', m[1]);
   if (h === '#/signin' || h === '#/signup') return renderAuth(h.slice(2));
-  if (!me) { try { me = (await api('/api/me')).user; } catch { return; } }
-  if ((m = h.match(/^#\/project\/(\d+)\/(chat|photos|supplies|orders)$/))) return renderProject(Number(m[1]), m[2]);
+  if (!me) {
+    try { me = (await api('/api/me')).user; localStorage.setItem('gl-me', JSON.stringify(me)); }
+    catch (e) {
+      // No signal: carry on as the person who last used this phone, with what was saved.
+      if (!/No connection/.test(e.message)) return;
+      try { me = JSON.parse(localStorage.getItem('gl-me')); } catch { me = null; }
+      if (!me) { screen(null, 'Groundline'); view.innerHTML = '<div class="empty"><h2 style="font-size:28px;color:var(--ink)">No signal</h2><p>Groundline needs a connection the first time you sign in.</p><button class="btn" onclick="location.reload()">Try again</button></div>'; return; }
+    }
+    flushOutbox();
+  }
+  if ((m = h.match(/^#\/project\/(\d+)\/([a-z]+)$/)) && TABS.some(t => t[0] === m[2])) return renderProject(Number(m[1]), m[2]);
   if (h === '#/orders') return renderOrders();
+  for (const r of extraRoutes) if ((!r.admin || isAdmin()) && (m = h.match(r.re))) return r.render(...m.slice(1));
   if (isAdmin()) {
     if (h === '#/admin/supplies') return renderCatalog();
     if (h === '#/admin/people') return renderPeople();
@@ -602,6 +714,21 @@ async function route() {
   }
   return renderProjects();
 }
+const extraRoutes = [];
+
+// ---------- feature scripts ----------
+// Scripts in public/js/ load after this file and plug into the app through window.GL.
+window.GL = {
+  $, $$, $h, esc, toast, api, go, sheet, screen, showNav, brandTop, downloadCsv, copy, time, day, qty, color, initials, devicePosition,
+  me: () => me, isAdmin, cur: () => cur, jobs: async () => (jobs.length ? jobs : (jobs = (await api('/api/jobs')).jobs)),
+  addRoute(re, render, opts = {}) { extraRoutes.push({ re, render, ...opts }); },
+  addNav(item) { ICON[item.key] = item.icon; extraNav.push(item); },
+  addTab(key, label, render, at = TABS.length) { TABS.splice(at, 0, [key, label]); extraTabs[key] = render; },
+  hooks: { signout: [], outbox: [], projects: [] },
+  outboxCount: async () => (await outbox.all()).length,
+};
+
 addEventListener('hashchange', route);
-route();
+// Start once every feature script has registered (they run before DOMContentLoaded).
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', route); else setTimeout(route);
 })();

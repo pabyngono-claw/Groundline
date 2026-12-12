@@ -159,6 +159,21 @@ test('photos keep their location from EXIF, else from the phone', async () => {
   assert.equal((await C(e.data.message.photo.url)).status, 404);
 });
 
+test('a message or photo retried from the offline queue is stored once', async () => {
+  const cid = 'c0ffee00-1111-4222-8333-444455556666';
+  const first = await B(`/api/jobs/${job.id}/messages`, { method: 'POST', body: { body: 'Sent with no signal', clientId: cid } });
+  assert.equal(first.status, 201); assert.equal(first.data.message.clientId, cid);
+  const again = await B(`/api/jobs/${job.id}/messages`, { method: 'POST', body: { body: 'Sent with no signal', clientId: cid } });
+  assert.equal(again.status, 200); assert.equal(again.data.message.id, first.data.message.id);
+  const bad = await B(`/api/jobs/${job.id}/messages`, { method: 'POST', body: { body: 'odd id', clientId: '<x>' } });
+  assert.equal(bad.status, 201); assert.equal(bad.data.message.clientId, undefined);
+  const photo = () => { const fd = new FormData(); fd.append('photo', new Blob([fixture('plain.jpg')], { type: 'image/jpeg' }), 'p.jpg'); fd.append('clientId', 'photo-retry-0001'); return B(`/api/jobs/${job.id}/photos`, { method: 'POST', form: fd }); };
+  const p1 = await photo(), p2 = await photo();
+  assert.equal(p1.status, 201); assert.equal(p2.status, 200); assert.equal(p2.data.message.photo.id, p1.data.message.photo.id);
+  const all = (await B(`/api/jobs/${job.id}/messages?limit=100`)).data.messages;
+  assert.equal(all.filter((m) => m.body === 'Sent with no signal').length, 1);
+});
+
 let rebar, cement;
 test('admin manages the supplies catalog, with images and a CSV import', async () => {
   assert.equal((await B('/api/admin/supplies', { method: 'POST', body: { name: 'X', reference: 'X1' } })).status, 403);
@@ -249,5 +264,8 @@ test('sign-in is rate limited after repeated failures', async () => {
 test('app shell is served for non-API paths', async () => {
   const r = await fetch(`${base}/`); assert.equal(r.status, 200); assert.match(await r.text(), /<title>Groundline<\/title>/);
   assert.equal((await fetch(`${base}/vendor/leaflet/leaflet.js`)).status, 200);
+  for (const f of ['/sw.js', '/js/pwa.js', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png']) assert.equal((await fetch(base + f)).status, 200, f);
+  const mf = await (await fetch(`${base}/manifest.webmanifest`)).json();
+  assert.equal(mf.display, 'standalone'); assert.ok(mf.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
   assert.equal((await fetch(`${base}/api/nope`)).status, 404);
 });

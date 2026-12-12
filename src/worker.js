@@ -4,7 +4,7 @@
 import exifr from 'exifr/dist/lite.esm.mjs';
 import { hashPassword, verifyPassword, DUMMY_HASH, signToken, verifyToken, readCookie } from './auth.js';
 import { HttpError, json, str, num, readJson, readImage, routes, route, IMAGE_TYPES, now } from './http.js';
-import { roleIn, room, MSG_SELECT, shapeMessage, postMessage, serveObject } from './core.js';
+import { roleIn, room, MSG_SELECT, shapeMessage, postMessage, serveObject, clientIdOf, sentBefore } from './core.js';
 import { signupWithInvite } from './admin.js';
 import './supplies.js';
 import './orders.js';
@@ -127,14 +127,20 @@ route('GET', '/api/jobs/(\\d+)/messages', async (req, env, ctx, { jobId, url }) 
 }, { member: true });
 
 route('POST', '/api/jobs/(\\d+)/messages', async (req, env, ctx, { user, jobId }) => {
-  const body = str((await readJson(req)).body, 4000);
+  const b = await readJson(req);
+  const body = str(b.body, 4000), clientId = clientIdOf(b.clientId);
   if (!body) throw new HttpError(400, 'Message is empty.');
-  return json({ message: await postMessage(env, ctx, jobId, user.id, 'text', body) }, 201);
+  const again = await sentBefore(env, jobId, clientId);
+  if (again) return json({ message: again });
+  return json({ message: await postMessage(env, ctx, jobId, user.id, 'text', body, null, clientId) }, 201);
 }, { member: true });
 
 // ---------- site photos ----------
 route('POST', '/api/jobs/(\\d+)/photos', async (req, env, ctx, { user, jobId }) => {
   const { form, file, buf } = await readImage(req);
+  const clientId = clientIdOf(form.get('clientId'));
+  const again = await sentBefore(env, jobId, clientId);
+  if (again) return json({ message: again });
   let lat = null, lng = null, source = null, takenAt = null;
   try {
     const gps = await exifr.gps(buf);
@@ -152,7 +158,7 @@ route('POST', '/api/jobs/(\\d+)/photos', async (req, env, ctx, { user, jobId }) 
   await env.PHOTOS.put(key, buf, { httpMetadata: { contentType: file.type } });
   const p = await env.DB.prepare('INSERT INTO photos (job_id, user_id, r2_key, mime, lat, lng, location_source, taken_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
     .bind(jobId, user.id, key, file.type, lat, lng, source, takenAt).first();
-  const message = await postMessage(env, ctx, jobId, user.id, 'photo', str(form.get('caption'), 1000), p.id);
+  const message = await postMessage(env, ctx, jobId, user.id, 'photo', str(form.get('caption'), 1000), p.id, clientId);
   return json({ message }, 201);
 }, { member: true });
 

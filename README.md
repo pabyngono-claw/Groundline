@@ -29,6 +29,11 @@ It runs on Cloudflare:
 - People on a project search supplies by name or reference, or by photo: Workers AI describes the photo and the words are matched against the catalog and the descriptions of supply images.
 - People on a project order supplies. Admins approve or reject (with a reason). Each step is posted in the project chat.
 
+**Phone app and offline**
+- Installable from the browser on iPhone (Safari > Share > Add to Home Screen) and Android (Chrome > Install app), with its own icon, full screen. The projects screen offers to install it.
+- A service worker keeps the app and the last-loaded projects, chats and photos on the phone, so it opens with no signal.
+- Messages and photos are saved on the phone first, then sent. With no signal they wait (marked "Waiting for signal") and go out automatically when the phone is back online. Each carries a `clientId`, so a retried send is stored once.
+
 **Reports (admins)**
 - Totals, plus tables of people, projects, supplies and orders by month, each downloadable as CSV.
 
@@ -63,11 +68,11 @@ On the first run the workflow creates the `groundline` D1 database, the `groundl
 - `src/auth.js`: password hashing and session tokens (Web Crypto).
 - `src/room.js`: the `JobRoom` Durable Object for live updates.
 - `migrations/`: D1 schema.
-- `public/`: the mobile web app (plain JavaScript, installable from the browser). Leaflet is vendored in `public/vendor/leaflet`.
+- `public/`: the mobile web app (plain JavaScript, no build step). `app.js` is the core; feature scripts in `public/js/` plug in through `window.GL` (routes, bottom-bar items, project tabs). `sw.js` is the service worker. Leaflet is vendored in `public/vendor/leaflet`.
 - `test/`: tests and sample photos.
 
 ## Not built yet
 
-Email sending from the app (invites open your own email app for now), tasks, plans with pins, offline capture, push notifications, translation, voice reports, the WhatsApp and SMS bridge, budgets, integrations, billing and native apps.
+Email sending from the app (invites open your own email app for now), tasks, plans with pins, push notifications, translation, voice reports, the WhatsApp and SMS bridge, budgets, integrations, billing and native apps.
 
 Map tiles come from OpenStreetMap, which is fine for testing. Switch to a paid tile provider (MapTiler or Mapbox) before real use.
