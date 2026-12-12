@@ -1,11 +1,11 @@
 // Groundline service worker: lets the app open and show recent data with no signal.
 // Sending while offline is handled by the page's outbox (app.js), which works in every browser.
-const VERSION = 'gl-v3';
+const VERSION = 'gl-v4';
 const SHELL = `${VERSION}-shell`, API = 'gl-api', IMG = 'gl-img', TILES = 'gl-tiles';
 const CORE = ['/', '/app.css', '/app.js', '/js/pwa.js', '/js/map.js', '/js/reports.js', '/js/schedule.js', '/js/translate.js', '/js/integrations.js', '/js/places.js', '/js/suppliers.js', '/js/messages.js', '/js/access.js', '/icon.svg', '/icon-192.png', '/manifest.webmanifest', '/vendor/leaflet/leaflet.js', '/vendor/leaflet/leaflet.css'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(SHELL).then((c) => c.addAll(CORE.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {

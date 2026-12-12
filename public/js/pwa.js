@@ -3,7 +3,23 @@
 'use strict';
 const { $, sheet, hooks } = window.GL;
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+// Updates: look for a new version whenever the app is opened or brought back to the front,
+// and reload once as soon as the new version has taken over, so nobody is left on an old copy.
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    const typing = document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName) && document.activeElement.value;
+    if (typing) return; // don't lose what someone is typing: the new version loads next time
+    reloading = true; location.reload();
+  });
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((reg) => {
+    const check = () => { if (navigator.onLine) reg.update().catch(() => {}); };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+    setInterval(check, 30 * 60 * 1000);
+  }).catch(() => {});
+}
 hooks.signout.push(() => {
   navigator.serviceWorker?.controller?.postMessage({ type: 'signout' });
   caches?.delete('gl-api'); caches?.delete('gl-img');
