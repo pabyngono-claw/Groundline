@@ -146,3 +146,6 @@ button.card.rep{display:block;width:100%;text-align:left;cursor:pointer;font:inh
 .daypick{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}.daypick label{cursor:pointer}.daypick input{position:absolute;opacity:0}
 .daypick span{display:block;text-align:center;border:1px solid var(--line);border-radius:10px;padding:6px 0;font-size:13px;font-weight:600;line-height:1.3}
 .daypick input:checked+span{background:var(--ink);color:var(--bg);border-color:var(--ink)}.daypick input:focus-visible+span{outline:3px solid var(--or)}
+/* ---------- translation ---------- */
+.tr{margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)}.tr span{display:block;font-size:12px;font-weight:600;color:var(--st)}
+.trl{background:none;border:0;padding:0;color:var(--ort);font:inherit;font-size:12px;font-weight:600;cursor:pointer}

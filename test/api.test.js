@@ -342,6 +342,25 @@ test('crew schedule: admins plan people on projects by day, people see their wee
   assert.equal((await A('/api/schedule?from=2027-01-11&to=2027-01-17')).data.shifts.length, 6);
 });
 
+test('translation: people pick a language, messages are translated once and cached', async () => {
+  assert.equal((await B('/api/me', { method: 'PATCH', body: { language: 'xx' } })).status, 400);
+  const me = await B('/api/me', { method: 'PATCH', body: { language: 'es', autoTranslate: true } });
+  assert.equal(me.data.user.language, 'es'); assert.equal(me.data.user.autoTranslate, true);
+  assert.equal((await B('/api/me')).data.user.language, 'es');
+  const login = await client()('/api/auth/login', { method: 'POST', body: { email: 'marco@site.test', password: 'password2' } });
+  assert.equal(login.data.user.language, 'es');
+  const msgs = (await B(`/api/jobs/${job.id}/messages?limit=100`)).data.messages;
+  const text = msgs.find((m) => m.kind === 'text'), sys = msgs.find((m) => m.kind === 'system');
+  const t = await B(`/api/jobs/${job.id}/translate`, { method: 'POST', body: { ids: [text.id, sys.id, 999999], to: 'es' } });
+  assert.equal(t.status, 200); assert.deepEqual(Object.keys(t.data.translations), [String(text.id)], 'system messages and other projects are skipped');
+  assert.equal(t.data.translations[text.id].text, `[es] ${text.body}`);
+  const oak = (await A('/api/jobs')).data.jobs.find((j) => j.name === 'Oak Street');
+  assert.equal((await C(`/api/jobs/${oak.id}/translate`, { method: 'POST', body: { ids: [text.id], to: 'es' } })).status, 404);
+  const rt = await A(`/api/jobs/${job.id}/translate-text`, { method: 'POST', body: { text: 'Poured the slab', to: 'fr' } });
+  assert.equal(rt.data.text, '[fr] Poured the slab');
+  await B('/api/me', { method: 'PATCH', body: { language: '', autoTranslate: false } });
+});
+
 test('sign-in is rate limited after repeated failures', async () => {
   const D = client(); let last;
   for (let i = 0; i < 11; i++) last = await D('/api/auth/login', { method: 'POST', body: { email: 'marco@site.test', password: 'nope-nope' } });

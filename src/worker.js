@@ -11,6 +11,7 @@ import './orders.js';
 import './map.js';
 import './reports.js';
 import './schedule.js';
+import './translate.js';
 export { JobRoom } from './room.js';
 
 const COOKIE = 'gl_session';
@@ -28,12 +29,12 @@ async function sessionCookie(env, url, user) {
 async function currentUser(req, env, ctx) {
   const p = await verifyToken(readCookie(req.headers.get('Cookie'), COOKIE), secretOf(env));
   if (!p) return null;
-  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, last_seen_at FROM users WHERE id = ?').bind(p.uid).first();
+  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, last_seen_at, language, auto_translate FROM users WHERE id = ?').bind(p.uid).first();
   if (!u || u.disabled) return null;
   if (!u.last_seen_at || Date.now() - Date.parse(u.last_seen_at) > 3600e3) {
     ctx.waitUntil(env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(now(), u.id).run());
   }
-  return { id: u.id, email: u.email, name: u.name, role: u.role };
+  return { id: u.id, email: u.email, name: u.name, role: u.role, language: u.language, autoTranslate: !!u.auto_translate };
 }
 
 // ---------- sign-in ----------
@@ -68,7 +69,7 @@ route('POST', '/api/auth/login', async (req, env, ctx, { url }) => {
   const key = `${ip}|${email.toLowerCase()}`, t = Date.now(), WINDOW = 15 * 60e3;
   const f = await env.DB.prepare('SELECT n, first_at FROM login_failures WHERE key = ?').bind(key).first();
   if (f && f.n >= 10 && t - f.first_at < WINDOW) throw new HttpError(429, 'Too many tries. Wait 15 minutes and try again.');
-  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, pw_hash FROM users WHERE email = ?').bind(email).first();
+  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, pw_hash, language, auto_translate FROM users WHERE email = ?').bind(email).first();
   const ok = await verifyPassword(pw, u ? u.pw_hash : DUMMY_HASH);
   if (!u || !ok) {
     await env.DB.prepare(`INSERT INTO login_failures (key, n, first_at) VALUES (?1, 1, ?2)
@@ -78,7 +79,7 @@ route('POST', '/api/auth/login', async (req, env, ctx, { url }) => {
   }
   if (u.disabled) throw new HttpError(403, 'This account has been turned off. Contact your admin.');
   await env.DB.prepare('DELETE FROM login_failures WHERE key = ?').bind(key).run();
-  const user = { id: u.id, email: u.email, name: u.name, role: u.role };
+  const user = { id: u.id, email: u.email, name: u.name, role: u.role, language: u.language, autoTranslate: !!u.auto_translate };
   return json({ user }, 200, { 'Set-Cookie': await sessionCookie(env, url, user) });
 }, { public: true });
 

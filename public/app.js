@@ -247,6 +247,7 @@ function msgEl(m) {
   if (m.clientId) el.dataset.cid = m.clientId;
   if (m.kind === 'system') { el.textContent = m.body; return el; }
   el.innerHTML = `${mine ? '' : `<div class="who">${esc(m.user.name)}</div>`}<div class="b">${m.photo ? `<img src="${esc(m.photo.url)}" alt="Photo from ${esc(m.user.name)}" loading="lazy" data-full="${esc(m.photo.url)}">` : ''}${esc(m.body)}${m.photo ? `<div class="loc">${m.photo.lat != null ? `Located ${m.photo.source === 'exif' ? 'from photo' : 'from phone'}` : 'No location'}</div>` : ''}</div><div class="t">${time(m.createdAt)}</div>`;
+  if (!mine && typeof m.id === 'number') GL.hooks.messageEl.forEach(f => f(el, m));
   return el;
 }
 function addMessage(m, isLive) {
@@ -724,7 +725,8 @@ window.GL = {
   addRoute(re, render, opts = {}) { extraRoutes.push({ re, render, ...opts }); },
   addNav(item) { ICON[item.key] = item.icon; extraNav.push(item); },
   addTab(key, label, render, at = TABS.length) { TABS.splice(at, 0, [key, label]); extraTabs[key] = render; },
-  hooks: { signout: [], outbox: [], projects: [] },
+  hooks: { signout: [], outbox: [], projects: [], messageEl: [] },
+  setMe(u) { me = { ...me, ...u }; localStorage.setItem('gl-me', JSON.stringify(me)); },
   outboxCount: async () => (await outbox.all()).length,
 };
 

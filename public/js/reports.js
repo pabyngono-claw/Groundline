@@ -70,7 +70,17 @@ function reportText(r) {
 function viewReport(r) {
   const s = sheet(`<div class="printable"><h2>${esc(fmtDay(r.date))}</h2><p class="muted">${esc(r.jobName)} · ${esc(r.user.name)} · ${r.status === 'submitted' ? `submitted ${esc(time(r.submittedAt))}` : 'draft'}</p>
     ${FIELDS.filter(([k]) => r[k] !== '' && r[k] != null).map(([k, label]) => `<div class="sec">${label}</div><p class="pre">${esc(r[k])}</p>`).join('') || '<p class="muted">This report is empty.</p>'}</div>
-    <div class="row2"><button class="btn alt" type="button" id="rprint">Print or save as PDF</button><button class="btn ghost" type="button" id="rshare">Share</button></div>`);
+    <div class="row2"><button class="btn alt" type="button" id="rprint">Print or save as PDF</button><button class="btn ghost" type="button" id="rshare">Share</button></div>
+    ${GL.myLang ? `<button class="btn ghost" type="button" id="rtr">Translate into ${esc(GL.languageName(GL.myLang()))}</button><div id="rtrout"></div>` : ''}`);
+  const tb = $('#rtr', s);
+  if (tb) tb.onclick = async () => {
+    tb.disabled = true; tb.textContent = 'Translating';
+    try {
+      const t = await api(`/api/jobs/${r.jobId}/translate-text`, { method: 'POST', body: { text: reportText(r), to: GL.myLang() } });
+      $('#rtrout', s).innerHTML = `<div class="card"><div class="sec" style="margin-top:0">${t.source === GL.myLang() ? 'Already in your language' : 'Translation'}</div><p class="pre">${esc(t.text)}</p></div>`;
+      tb.remove();
+    } catch (e) { toast(e.message); tb.disabled = false; tb.textContent = `Translate into ${GL.languageName(GL.myLang())}`; }
+  };
   $('#rprint', s).onclick = () => { document.body.classList.add('printing'); print(); document.body.classList.remove('printing'); };
   $('#rshare', s).onclick = async () => {
     const text = reportText(r);
