@@ -4,7 +4,7 @@
 const { $, $$, $h, esc, api, toast, sheet, screen, time, copy } = window.GL;
 const pad = (n) => String(n).padStart(2, '0');
 const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const EVENT_LABELS = { 'message.created': 'New chat message', 'photo.created': 'New site photo', 'report.submitted': 'Daily report submitted', 'order.created': 'New supply order', 'order.decided': 'Order approved or rejected', 'shift.created': 'Crew planned on the schedule' };
+const EVENT_LABELS = { 'message.created': 'New chat message', 'photo.created': 'New site photo', 'report.submitted': 'Daily report submitted', 'order.created': 'New supply order', 'order.decided': 'Order approved or rejected', 'shift.created': 'Crew planned on the schedule', 'checkin.created': 'Someone checked in or out' };
 
 async function render() {
   screen('reports', 'Exports and connections', '<a class="chip" href="#/admin/reports" style="text-decoration:none">Reports</a>');

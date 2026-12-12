@@ -19,11 +19,14 @@ It runs on Cloudflare:
 - The first account created becomes the admin. After that, sign-up is by invitation only.
 - Admins create invitation links (optionally for a specific email, as admin, and straight into chosen projects) and share them by WhatsApp, email or copy and paste. Links work once and expire after 14 days, and can be cancelled.
 - Admins add and remove people on projects, make other admins, and turn accounts off.
+- Anyone can ask for access from the sign-in screen ("New here? Ask for access"). Admins see the requests under More > People, approve them into chosen projects (which creates an invitation to share) or decline them.
 
 **Projects**
 - Live chat: messages are saved in D1 and pushed over a WebSocket, with typing and catch-up after a reconnect.
 - Photos with their location, from the photo's GPS data or the phone, and a photo map.
 - Only people on a project (and admins) can open it.
+- Each project has a location picked on a map (address search, "where I am now", or a dragged pin) and a site access note. The project's Info panel shows a small map and a Directions button.
+- Check in and check out on site: the phone's position is saved with the distance from the project, and a note is posted in the chat.
 
 **Supplies and orders**
 - Admins add supplies with a name, reference, details, category, unit, supplier, price and up to 8 images, or import a CSV list (matched on reference, so re-importing updates).
@@ -41,8 +44,14 @@ It runs on Cloudflare:
 - AI drafting: one tap drafts the day's report from that day's chat, photo captions and supply orders.
 - Weather fills from the phone's location (Open-Meteo). Drafts are private; submitting posts a note in the chat. Reports can be shared, printed or saved as PDF, and are saved on the phone when there is no signal.
 
-**Photo map**
-- Each project has a Photo map tab, and "Map of all site photos" shows every project together, filtered by project and date.
+**Map**
+- The Map screen shows projects, site photos, suppliers and, for admins, each person's check-ins and daily reports (their interventions), filtered by project, person and period. Each project also keeps its Photo map tab.
+
+**Suppliers**
+- Suppliers have their own records (contact, phone, email, website, location, notes), are shown on the map and linked to supplies. Admins can invite a supplier's staff, who then see only Messages and the approved orders for their own supplies.
+
+**Messages**
+- One-to-one chat between people, and with supplier contacts, live over WebSocket, with unread counts.
 
 **Crew schedule**
 - Admins plan people on projects by day (several people and days at once, with times and a note), see who isn't planned or is double-booked, copy last week, and send the week by WhatsApp. Planning someone on a project adds them to it.
@@ -87,6 +96,7 @@ On the first run the workflow creates the `groundline` D1 database, the `groundl
 - `src/supplies.js`: supplies catalog, CSV import, search by text and photo.
 - `src/orders.js`: orders and approvals.
 - `src/reports.js`: daily reports, voice to text, AI sorting and drafting. `src/ai.js`: Workers AI helpers.
+- `src/locations.js`: check-ins and the combined map. `src/suppliers.js`: suppliers. `src/direct.js`: one-to-one messages.
 - `src/map.js`: photos of all projects for the map. `src/schedule.js`: crew schedule. `src/translate.js`: languages and translation.
 - `src/integrations.js`: API keys, webhooks, CSV exports. `src/events.js`: webhook delivery.
 - `src/core.js`, `src/http.js`: shared helpers.
@@ -100,4 +110,4 @@ On the first run the workflow creates the `groundline` D1 database, the `groundl
 
 Email sending from the app (invites open your own email app for now), tasks, plans with pins, push notifications, the WhatsApp and SMS bridge, budgets, ready-made connectors for specific software (other than through webhooks and the API), billing and App Store / Google Play apps (the web app installs to the home screen instead).
 
-Map tiles come from OpenStreetMap, which is fine for testing. Switch to a paid tile provider (MapTiler or Mapbox) before real use.
+Map tiles come from OpenStreetMap and address search from Nominatim, which are fine for testing. Switch to a paid tile provider (MapTiler or Mapbox) before real use.

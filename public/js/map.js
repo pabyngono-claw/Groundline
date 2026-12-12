@@ -1,44 +1,81 @@
-// Map of photos from every project the person can open, filtered by project and date.
+// The map: projects at their exact location, site photos, people's check-ins and reports (admins), and suppliers.
 (() => {
 'use strict';
-const { $, $h, esc, api, screen, go, hooks, color } = window.GL;
-let map = null;
+const { $, $$, $h, esc, api, screen, go, time } = window.GL;
 
-hooks.projects.push((root) => {
-  if (!root) return;
-  const a = document.createElement('a');
-  a.className = 'btn ghost'; a.href = '#/map'; a.style.margin = '0 0 14px'; a.textContent = 'Map of all site photos';
-  const nj = $('#nj', root);
-  if (nj) nj.after(a); else root.prepend(a);
-});
+GL.addNav({ key: 'map', label: 'Map', href: '#/map', icon: '<path d="M15 5.1 9 3 3 5v16l6-2.1 6 2.1 6-2V3zM14 18.6l-4-1.4V5.4l4 1.4z"/>' });
 
-async function renderAllMap(jobId = '', days = '30') {
-  screen('projects', 'Photo map', '<a class="chip" href="#/projects" style="text-decoration:none">Projects</a>');
-  map = null;
-  let jobs = [];
-  try { jobs = await GL.jobs(); } catch { /* the map still works without the project names */ }
-  if (location.hash.split('?')[0] !== '#/map') return;
+const LAYERS = [['projects', 'Projects'], ['photos', 'Photos'], ['activity', 'Check-ins and reports'], ['suppliers', 'Suppliers']];
+const pin = (cls, text) => L.divIcon({ className: '', html: `<div class="mpin ${cls}"><span>${text}</span></div>`, iconSize: [30, 30], iconAnchor: [15, 30], popupAnchor: [0, -28] });
+
+async function renderMap(qs = '') {
+  const q = new URLSearchParams(qs);
+  const admin = GL.isAdmin();
+  const on = new Set((q.get('layers') ?? (admin ? 'projects,photos,activity,suppliers' : 'projects,photos,suppliers')).split(',').filter(Boolean));
+  const st = { jobId: q.get('job') || '', userId: q.get('user') || '', days: q.has('days') ? q.get('days') : '30' };
+  screen('map', 'Map');
+  let jobs = [], people = [];
+  try { [jobs, people] = await Promise.all([GL.jobs(), admin ? api('/api/admin/users').then((d) => d.users.filter((u) => !u.disabled && !u.supplier_id)) : []]); } catch { /* the map still works */ }
+  if (!location.hash.startsWith('#/map')) return;
   const view = $('#view');
-  view.innerHTML = `<div class="bar mapbar"><select class="in" id="mj" aria-label="Project"><option value="">All projects</option>${jobs.map((j) => `<option value="${j.id}" ${String(j.id) === jobId ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}</select>
-    <select class="in" id="md" aria-label="When">${[['1', 'Today'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['', 'Any time']].map(([v, l]) => `<option value="${v}" ${v === days ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-    <div id="map" role="region" aria-label="Map of site photos"></div><div class="mapnote" id="mn">Loading photos</div>`;
-  const reload = () => go(`#/map?job=${$('#mj').value}&days=${$('#md').value}`);
-  $('#mj').onchange = reload; $('#md').onchange = reload;
+  view.innerHTML = `<div class="mapbar"><div class="bar" style="margin:0 0 8px"><select class="in" id="mj" aria-label="Project"><option value="">All projects</option>${jobs.map((j) => `<option value="${j.id}" ${String(j.id) === st.jobId ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}</select>
+      ${admin ? `<select class="in" id="mu" aria-label="Person"><option value="">Everyone</option>${people.map((u) => `<option value="${u.id}" ${String(u.id) === st.userId ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>` : ''}
+      <select class="in" id="md" aria-label="When">${[['1', 'Today'], ['7', '7 days'], ['30', '30 days'], ['', 'Any time']].map(([v, l]) => `<option value="${v}" ${v === st.days ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    <div class="layers">${LAYERS.filter(([k]) => admin || k !== 'activity').map(([k, l]) => `<label class="layer ${k}"><input type="checkbox" value="${k}" ${on.has(k) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
+    <div id="map" role="region" aria-label="Map"></div><div class="mapnote" id="mn">Loading the map</div>`;
+  const reload = () => {
+    const p = new URLSearchParams({ job: $('#mj').value, days: $('#md').value, layers: $$('.layers input:checked').map((i) => i.value).join(',') });
+    if ($('#mu')?.value) p.set('user', $('#mu').value);
+    go(`#/map?${p}`);
+  };
+  $$('.mapbar select, .layers input').forEach((el) => { el.onchange = reload; });
   if (!window.L) { $h('#mn').textContent = 'The map could not load. Check your connection.'; return; }
-  map = L.map('map').setView([39.5, -98.35], 4);
+  const map = L.map('map').setView([39.5, -98.35], 4);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
-  try {
-    const { photos } = await api(`/api/photos/map?jobId=${jobId}&days=${days}`);
-    if (!map || !$('#map')) return;
-    for (const p of photos) {
-      const div = document.createElement('div'); div.className = 'pop';
-      div.innerHTML = `<img src="${esc(p.url)}" alt="Photo from ${esc(p.user_name)}" loading="lazy"><b>${esc(p.job_name)}</b><div>${esc(p.user_name)}, ${esc(GL.time(p.taken_at || p.created_at))}</div>${p.caption ? `<div>${esc(p.caption)}</div>` : ''}<a href="#/project/${p.job_id}/chat">Open project</a>`;
-      L.circleMarker([p.lat, p.lng], { radius: 9, color: '#fff', weight: 2, fillColor: color(p.job_id), fillOpacity: 1 }).addTo(map).bindPopup(div);
+  let d;
+  try { d = await api(`/api/map?jobId=${st.jobId}&userId=${st.userId}&days=${st.days}`); } catch (e) { $h('#mn').textContent = e.message; return; }
+  if (!$('#map')) return;
+  const pts = [], counts = [];
+  const add = (lat, lng, marker) => { marker.addTo(map); pts.push([lat, lng]); };
+  const popup = (html) => { const div = document.createElement('div'); div.className = 'pop'; div.innerHTML = html; return div; };
+  if (on.has('projects')) {
+    const ps = d.projects.filter((p) => p.lat != null);
+    for (const p of ps) {
+      add(p.lat, p.lng, L.marker([p.lat, p.lng], { icon: pin('proj', GL.initials(p.name)) }).bindPopup(popup(`<b>${esc(p.name)}</b>${p.address ? `<div>${esc(p.address)}</div>` : ''}${p.location_note ? `<div class="muted">${esc(p.location_note)}</div>` : ''}
+        <div>${p.people} on the project${p.checked_in_today ? `, ${p.checked_in_today} checked in today` : ''}</div>
+        <a href="#/project/${p.id}/chat">Open project</a> · <a href="${GL.directions(p.lat, p.lng)}" target="_blank" rel="noopener">Directions</a>`)));
     }
-    if (photos.length) map.fitBounds(L.latLngBounds(photos.map((p) => [p.lat, p.lng])).pad(0.2), { maxZoom: 17 });
-    const shown = new Set(photos.map((p) => p.job_id)).size;
-    $h('#mn').textContent = photos.length ? `${photos.length} photo${photos.length === 1 ? '' : 's'} from ${shown} project${shown === 1 ? '' : 's'}. Tap a dot to see the photo.` : 'No located photos for this choice. Photos posted in project chats with location on appear here.';
-  } catch (e) { $h('#mn').textContent = e.message; }
+    const missing = d.projects.length - ps.length;
+    counts.push(`${ps.length} project${ps.length === 1 ? '' : 's'}${missing ? ` (${missing} without a location${admin ? ': set it in the project under Info' : ''})` : ''}`);
+  }
+  if (on.has('photos')) {
+    for (const p of d.photos) {
+      add(p.lat, p.lng, L.circleMarker([p.lat, p.lng], { radius: 8, color: '#fff', weight: 2, fillColor: '#ff5f1f', fillOpacity: 1 })
+        .bindPopup(popup(`<img src="${esc(p.url)}" alt="Photo from ${esc(p.user_name)}" loading="lazy"><b>${esc(p.job_name)}</b><div>${esc(p.user_name)}, ${esc(time(p.taken_at || p.created_at))}</div>${p.caption ? `<div>${esc(p.caption)}</div>` : ''}<a href="#/project/${p.job_id}/chat">Open project</a>`)));
+    }
+    counts.push(`${d.photos.length} photo${d.photos.length === 1 ? '' : 's'}`);
+  }
+  if (on.has('activity') && admin) {
+    for (const c of d.checkins) {
+      add(c.lat, c.lng, L.circleMarker([c.lat, c.lng], { radius: 7, color: '#fff', weight: 2, fillColor: c.kind === 'in' ? '#1f7a4d' : '#62615d', fillOpacity: 1 })
+        .bindPopup(popup(`<b>${esc(c.user_name)} checked ${c.kind}</b><div>${esc(c.job_name)}, ${esc(time(c.created_at))}</div>${c.distance_m != null ? `<div>${c.distance_m <= 300 ? 'On site' : `${Math.round(c.distance_m)} m from the site`}</div>` : ''}`)));
+    }
+    for (const r of d.reports) {
+      add(r.lat, r.lng, L.circleMarker([r.lat, r.lng], { radius: 7, color: '#fff', weight: 2, fillColor: '#2f5d7c', fillOpacity: 1 })
+        .bindPopup(popup(`<b>Daily report: ${esc(r.user_name)}</b><div>${esc(r.job_name)}, ${esc(GL.day(r.report_date))}</div>${r.work_done ? `<div class="clip">${esc(r.work_done)}</div>` : ''}<a href="#/project/${r.job_id}/daily">Open reports</a>`)));
+    }
+    counts.push(`${d.checkins.length} check-in${d.checkins.length === 1 ? '' : 's'}, ${d.reports.length} report${d.reports.length === 1 ? '' : 's'}`);
+  }
+  if (on.has('suppliers')) {
+    for (const s of d.suppliers) {
+      const div = popup(`<b>${esc(s.name)}</b>${s.address ? `<div>${esc(s.address)}</div>` : ''}${s.phone ? `<div><a href="tel:${esc(s.phone)}">${esc(s.phone)}</a></div>` : ''}<button class="link" type="button" data-sup="${s.id}" style="padding:0;min-height:0">Details and contacts</button>`);
+      div.querySelector('[data-sup]').onclick = () => GL.supplierCard && GL.supplierCard(s.id);
+      add(s.lat, s.lng, L.marker([s.lat, s.lng], { icon: pin('sup', 'S') }).bindPopup(div));
+    }
+    counts.push(`${d.suppliers.length} supplier${d.suppliers.length === 1 ? '' : 's'}`);
+  }
+  if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.2), { maxZoom: 16 });
+  $h('#mn').textContent = counts.length ? `${counts.join(' · ')}. Tap a pin for details.` : 'Turn on a layer above.';
 }
-GL.addRoute(/^#\/map(?:\?job=(\d*)&days=(\d*))?$/, (job, days) => renderAllMap(job || '', days ?? '30'));
+GL.addRoute(/^#\/map(?:\?(.*))?$/, renderMap);
 })();

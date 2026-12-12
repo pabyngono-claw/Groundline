@@ -6,7 +6,7 @@ import { emit } from './events.js';
 const ORDER_SELECT = `SELECT o.id, o.job_id, j.name AS job_name, o.user_id, u.name AS user_name, o.status, o.note, o.needed_by,
     o.decided_at, o.decision_note, d.name AS decided_by_name, o.created_at,
     (SELECT json_group_array(json_object('supplyId', s.id, 'name', s.name, 'reference', s.reference, 'unit', s.unit, 'quantity', oi.quantity,
-        'imageId', (SELECT MIN(id) FROM supply_images WHERE supply_id = s.id)))
+        'imageId', (SELECT MIN(id) FROM supply_images WHERE supply_id = s.id), 'supplierId', s.supplier_id, 'supplier', s.supplier))
       FROM order_items oi JOIN supplies s ON s.id = oi.supply_id WHERE oi.order_id = o.id) AS items
   FROM orders o JOIN jobs j ON j.id = o.job_id JOIN users u ON u.id = o.user_id LEFT JOIN users d ON d.id = o.decided_by`;
 
@@ -47,14 +47,27 @@ route('GET', '/api/jobs/(\\d+)/orders', async (req, env, ctx, { jobId }) => {
   return json({ orders: results.map(shape) });
 }, { member: true, key: true });
 
+// Orders list. Filters: status, userId, jobId, supplierId (admins), and only your own orders for everyone else.
+// A supplier's contact sees the approved orders that include that supplier's supplies, with only those lines.
 route('GET', '/api/orders', async (req, env, ctx, { user, url }) => {
-  const status = url.searchParams.get('status');
+  const p = url.searchParams, status = p.get('status');
   const conds = [], binds = [];
-  if (user.role !== 'admin') { conds.push('o.user_id = ?'); binds.push(user.id); }
+  const me = user.apiKey ? {} : await env.DB.prepare('SELECT supplier_id FROM users WHERE id = ?').bind(user.id).first();
+  const supplierView = user.role !== 'admin' && me.supplier_id;
+  let supplierId = Number(p.get('supplierId')) || 0;
+  if (supplierView) { supplierId = me.supplier_id; conds.push("o.status = 'approved'"); }
+  else if (user.role !== 'admin') { conds.push('o.user_id = ?'); binds.push(user.id); }
+  else {
+    if (Number(p.get('userId'))) { conds.push('o.user_id = ?'); binds.push(Number(p.get('userId'))); }
+    if (Number(p.get('jobId'))) { conds.push('o.job_id = ?'); binds.push(Number(p.get('jobId'))); }
+  }
+  if (supplierId) { conds.push('o.id IN (SELECT oi.order_id FROM order_items oi JOIN supplies s ON s.id = oi.supply_id WHERE s.supplier_id = ?)'); binds.push(supplierId); }
   if (['pending', 'approved', 'rejected', 'cancelled'].includes(status)) { conds.push('o.status = ?'); binds.push(status); }
   const { results } = await env.DB.prepare(`${ORDER_SELECT} ${conds.length ? 'WHERE ' + conds.join(' AND ') : ''}
     ORDER BY (o.status = 'pending') DESC, o.id DESC LIMIT 300`).bind(...binds).all();
-  return json({ orders: results.map(shape) });
+  let orders = results.map(shape);
+  if (supplierView) orders = orders.map((o) => ({ ...o, items: o.items.filter((i) => i.supplierId === supplierId) }));
+  return json({ orders });
 }, { key: true });
 
 route('POST', '/api/orders/(\\d+)/decision', async (req, env, ctx, { user, params }) => {

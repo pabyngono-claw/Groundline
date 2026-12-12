@@ -61,8 +61,13 @@ function settings() {
       const { user } = await api('/api/me', { method: 'PATCH', body: { name: $('#stn', x).value, language: $('#stl', x).value, autoTranslate: $('#sta', x).checked } });
       GL.setMe(user); toast('Saved');
     });
-  $('#sto', s).onclick = () => { s.close(); $('#out')?.click(); };
+  $('#sto', s).onclick = async () => {
+    s.close();
+    if ($('#out')) return $('#out').click();
+    await api('/api/auth/logout', { method: 'POST' }).catch(() => {}); localStorage.removeItem('gl-me'); GL.hooks.signout.forEach((f) => f()); location.hash = '#/signin'; location.reload();
+  };
 }
+GL.settings = settings;
 hooks.projects.push(() => {
   const out = $('#out'); if (!out || $('#set')) return;
   const b = document.createElement('button'); b.className = 'chip'; b.id = 'set'; b.textContent = 'Settings';

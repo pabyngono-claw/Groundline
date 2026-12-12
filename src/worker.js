@@ -12,10 +12,20 @@ import './map.js';
 import './reports.js';
 import './schedule.js';
 import './translate.js';
+import './suppliers.js';
+import './locations.js';
+import './direct.js';
 import { keyUser } from './integrations.js';
 export { JobRoom } from './room.js';
 
 const COOKIE = 'gl_session';
+const JOB_COLS = 'id, name, address, lat, lng, location_note, created_at';
+// A project's exact location: both coordinates or neither, plus a free note (gate code, where to park).
+function location(b) {
+  const lat = num(b.lat, -90, 90), lng = num(b.lng, -180, 180);
+  if ((b.lat != null && b.lat !== '' && lat === null) || (b.lng != null && b.lng !== '' && lng === null) || (lat === null) !== (lng === null)) throw new HttpError(400, 'Pick the location on the map again.');
+  return { lat, lng, note: str(b.locationNote, 300) };
+}
 const SESSION_TTL = 30 * 24 * 3600;
 
 function secretOf(env) {
@@ -30,12 +40,12 @@ async function sessionCookie(env, url, user) {
 async function currentUser(req, env, ctx) {
   const p = await verifyToken(readCookie(req.headers.get('Cookie'), COOKIE), secretOf(env));
   if (!p) return null;
-  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, last_seen_at, language, auto_translate FROM users WHERE id = ?').bind(p.uid).first();
+  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, last_seen_at, language, auto_translate, supplier_id FROM users WHERE id = ?').bind(p.uid).first();
   if (!u || u.disabled) return null;
   if (!u.last_seen_at || Date.now() - Date.parse(u.last_seen_at) > 3600e3) {
     ctx.waitUntil(env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(now(), u.id).run());
   }
-  return { id: u.id, email: u.email, name: u.name, role: u.role, language: u.language, autoTranslate: !!u.auto_translate };
+  return { id: u.id, email: u.email, name: u.name, role: u.role, language: u.language, autoTranslate: !!u.auto_translate, supplierId: u.supplier_id || null };
 }
 
 // ---------- sign-in ----------
@@ -70,7 +80,7 @@ route('POST', '/api/auth/login', async (req, env, ctx, { url }) => {
   const key = `${ip}|${email.toLowerCase()}`, t = Date.now(), WINDOW = 15 * 60e3;
   const f = await env.DB.prepare('SELECT n, first_at FROM login_failures WHERE key = ?').bind(key).first();
   if (f && f.n >= 10 && t - f.first_at < WINDOW) throw new HttpError(429, 'Too many tries. Wait 15 minutes and try again.');
-  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, pw_hash, language, auto_translate FROM users WHERE email = ?').bind(email).first();
+  const u = await env.DB.prepare('SELECT id, email, name, role, disabled, pw_hash, language, auto_translate, supplier_id FROM users WHERE email = ?').bind(email).first();
   const ok = await verifyPassword(pw, u ? u.pw_hash : DUMMY_HASH);
   if (!u || !ok) {
     await env.DB.prepare(`INSERT INTO login_failures (key, n, first_at) VALUES (?1, 1, ?2)
@@ -80,7 +90,7 @@ route('POST', '/api/auth/login', async (req, env, ctx, { url }) => {
   }
   if (u.disabled) throw new HttpError(403, 'This account has been turned off. Contact your admin.');
   await env.DB.prepare('DELETE FROM login_failures WHERE key = ?').bind(key).run();
-  const user = { id: u.id, email: u.email, name: u.name, role: u.role, language: u.language, autoTranslate: !!u.auto_translate };
+  const user = { id: u.id, email: u.email, name: u.name, role: u.role, language: u.language, autoTranslate: !!u.auto_translate, supplierId: u.supplier_id || null };
   return json({ user }, 200, { 'Set-Cookie': await sessionCookie(env, url, user) });
 }, { public: true });
 
@@ -91,7 +101,7 @@ route('GET', '/api/me', async (req, env, ctx, { user }) => json({ user }));
 route('GET', '/api/jobs', async (req, env, ctx, { user }) => {
   const admin = user.role === 'admin';
   const { results } = await env.DB.prepare(`
-    SELECT j.id, j.name, j.address, ${admin ? "'admin'" : 'm.role'} AS role, lm.kind AS last_kind, lm.body AS last_body, lm.created_at AS last_at,
+    SELECT j.id, j.name, j.address, j.lat, j.lng, j.location_note, ${admin ? "'admin'" : 'm.role'} AS role, lm.kind AS last_kind, lm.body AS last_body, lm.created_at AS last_at,
       (SELECT COUNT(*) FROM members WHERE job_id = j.id) AS member_count,
       (SELECT COUNT(*) FROM orders WHERE job_id = j.id AND status = 'pending') AS pending_orders
     FROM jobs j ${admin ? '' : 'JOIN members m ON m.job_id = j.id AND m.user_id = ?1'}
@@ -102,21 +112,34 @@ route('GET', '/api/jobs', async (req, env, ctx, { user }) => {
 
 route('POST', '/api/jobs', async (req, env, ctx, { user }) => {
   const b = await readJson(req);
-  const name = str(b.name, 120), address = str(b.address, 200);
+  const name = str(b.name, 120), address = str(b.address, 200), loc = location(b);
   if (!name) throw new HttpError(400, 'Give the project a name.');
   const code = Array.from(crypto.getRandomValues(new Uint8Array(9)), (x) => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[x % 32]).join('');
-  const job = await env.DB.prepare('INSERT INTO jobs (name, address, invite_code, created_by) VALUES (?, ?, ?, ?) RETURNING id, name, address, created_at')
-    .bind(name, address, code, user.id).first();
+  const job = await env.DB.prepare(`INSERT INTO jobs (name, address, invite_code, created_by, lat, lng, location_note) VALUES (?, ?, ?, ?, ?, ?, ?)
+    RETURNING ${JOB_COLS}`).bind(name, address, code, user.id, loc.lat, loc.lng, loc.note).first();
   await env.DB.prepare("INSERT INTO members (job_id, user_id, role) VALUES (?, ?, 'owner')").bind(job.id, user.id).run();
   return json({ job }, 201);
 }, { admin: true });
 
 route('GET', '/api/jobs/(\\d+)', async (req, env, ctx, { jobId, role }) => {
-  const job = await env.DB.prepare('SELECT id, name, address, created_at FROM jobs WHERE id = ?').bind(jobId).first();
+  const job = await env.DB.prepare(`SELECT ${JOB_COLS} FROM jobs WHERE id = ?`).bind(jobId).first();
   const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.email, u.role AS account_role, m.role
     FROM members m JOIN users u ON u.id = m.user_id WHERE m.job_id = ? AND u.disabled = 0 ORDER BY u.name`).bind(jobId).all();
   return json({ job, members: results, role });
 }, { member: true, key: true });
+
+// Admins change a project's name, address and exact location (shown on the map).
+route('PATCH', '/api/jobs/(\\d+)', async (req, env, ctx, { jobId }) => {
+  const b = await readJson(req);
+  const cur = await env.DB.prepare(`SELECT ${JOB_COLS} FROM jobs WHERE id = ?`).bind(jobId).first();
+  const name = b.name !== undefined ? str(b.name, 120) : cur.name;
+  if (!name) throw new HttpError(400, 'Give the project a name.');
+  const address = b.address !== undefined ? str(b.address, 200) : cur.address;
+  const loc = b.lat !== undefined || b.lng !== undefined || b.locationNote !== undefined ? location({ lat: b.lat, lng: b.lng, locationNote: b.locationNote ?? cur.location_note }) : { lat: cur.lat, lng: cur.lng, note: cur.location_note };
+  const job = await env.DB.prepare(`UPDATE jobs SET name = ?, address = ?, lat = ?, lng = ?, location_note = ? WHERE id = ? RETURNING ${JOB_COLS}`)
+    .bind(name, address, loc.lat, loc.lng, loc.note, jobId).first();
+  return json({ job });
+}, { admin: true, member: true });
 
 // ---------- messages ----------
 route('GET', '/api/jobs/(\\d+)/messages', async (req, env, ctx, { jobId, url }) => {
