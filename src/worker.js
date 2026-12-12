@@ -10,6 +10,7 @@ import './supplies.js';
 import './orders.js';
 import './map.js';
 import './reports.js';
+import './schedule.js';
 export { JobRoom } from './room.js';
 
 const COOKIE = 'gl_session';

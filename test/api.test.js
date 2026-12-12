@@ -305,6 +305,43 @@ test('daily reports: voice to text, AI sorting and drafting, drafts and submitti
   assert.equal((await A(`/api/jobs/${job.id}/reports?date=${today}`)).data.reports[0].notes, 'Added later');
 });
 
+test('crew schedule: admins plan people on projects by day, people see their week', async () => {
+  const users = (await A('/api/admin/users')).data.users;
+  const marco = users.find((u) => u.name === 'Marco'), outsider = users.find((u) => u.name === 'Outsider');
+  const other = (await A('/api/jobs')).data.jobs.find((j) => j.name === 'Oak Street');
+  const mon = '2027-01-04', days = ['2027-01-04', '2027-01-05', '2027-01-06'];
+  assert.equal((await B('/api/schedule', { method: 'POST', body: { jobId: job.id, userIds: [marco.id], dates: days } })).status, 403);
+  assert.equal((await A('/api/schedule', { method: 'POST', body: { jobId: job.id, userIds: [marco.id], dates: days, start: '15:00', end: '07:00' } })).status, 400);
+  assert.equal((await A('/api/schedule', { method: 'POST', body: { jobId: job.id, userIds: [], dates: days } })).status, 400);
+  const p = await A('/api/schedule', { method: 'POST', body: { jobId: job.id, userIds: [marco.id, outsider.id], dates: days, start: '07:00', end: '15:30', note: 'Slab week' } });
+  assert.equal(p.status, 201); assert.equal(p.data.shifts.length, 6);
+  // Planning someone on a project gives them access to it.
+  assert.equal((await C(`/api/jobs/${job.id}`)).status, 200);
+  const o = await A('/api/schedule', { method: 'POST', body: { jobId: other.id, userIds: [marco.id], dates: ['2027-01-07'] } });
+  assert.equal(o.status, 201);
+  const range = `/api/schedule?from=${mon}&to=2027-01-10`;
+  assert.equal((await A(range)).data.shifts.length, 7);
+  const mine = (await B(range)).data.shifts;
+  assert.equal(mine.length, 7, 'Marco sees his days and who works with him');
+  const cs = (await C(range)).data.shifts;
+  assert.ok(cs.every((x) => x.job.id === job.id), 'people only see the schedule of their own projects');
+  assert.equal((await A('/api/schedule?from=2027-01-01&to=2027-06-01')).status, 400);
+  // Re-planning the same person and day updates it instead of doubling it.
+  await A('/api/schedule', { method: 'POST', body: { jobId: job.id, userIds: [marco.id], dates: ['2027-01-04'], start: '06:00', end: '14:00' } });
+  const day1 = (await A(`/api/schedule?from=${mon}&to=${mon}`)).data.shifts.filter((x) => x.user.id === marco.id);
+  assert.equal(day1.length, 1); assert.equal(day1[0].start, '06:00');
+  const moved = await A(`/api/schedule/${day1[0].id}`, { method: 'PATCH', body: { note: 'Bring the laser level' } });
+  assert.equal(moved.data.shift.note, 'Bring the laser level'); assert.equal(moved.data.shift.start, '06:00');
+  const thu = (await A('/api/schedule?from=2027-01-07&to=2027-01-07')).data.shifts[0];
+  assert.equal((await A(`/api/schedule/${day1[0].id}`, { method: 'PATCH', body: { jobId: other.id } })).status, 200);
+  assert.equal((await A(`/api/schedule/${thu.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await A(`/api/schedule/${thu.id}`, { method: 'DELETE' })).status, 404);
+  const cp = await A('/api/schedule/copy-week', { method: 'POST', body: { from: mon, to: '2027-01-11' } });
+  assert.equal(cp.data.copied, 6);
+  assert.equal((await A('/api/schedule/copy-week', { method: 'POST', body: { from: mon, to: '2027-01-11' } })).data.copied, 0, 'copying twice adds nothing');
+  assert.equal((await A('/api/schedule?from=2027-01-11&to=2027-01-17')).data.shifts.length, 6);
+});
+
 test('sign-in is rate limited after repeated failures', async () => {
   const D = client(); let last;
   for (let i = 0; i < 11; i++) last = await D('/api/auth/login', { method: 'POST', body: { email: 'marco@site.test', password: 'nope-nope' } });
