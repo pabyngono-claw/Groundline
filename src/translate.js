@@ -37,8 +37,8 @@ route('PATCH', '/api/me', async (req, env, ctx, { user }) => {
   if (b.language !== undefined) { sets.push('language = ?'); args.push(b.language === '' ? '' : lang(b.language)); }
   if (b.autoTranslate !== undefined) { sets.push('auto_translate = ?'); args.push(b.autoTranslate ? 1 : 0); }
   if (sets.length) await env.DB.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).bind(...args, user.id).run();
-  const u = await env.DB.prepare('SELECT id, email, name, role, language, auto_translate FROM users WHERE id = ?').bind(user.id).first();
-  return json({ user: { id: u.id, email: u.email, name: u.name, role: u.role, language: u.language, autoTranslate: !!u.auto_translate } });
+  const u = await env.DB.prepare('SELECT id, email, name, role, language, auto_translate, supplier_id FROM users WHERE id = ?').bind(user.id).first();
+  return json({ user: { id: u.id, email: u.email, name: u.name, role: u.role, language: u.language, autoTranslate: !!u.auto_translate, supplierId: u.supplier_id || null } });
 });
 
 // Translate chat messages of one project. Body: { ids: [messageId...], to: 'es' }.

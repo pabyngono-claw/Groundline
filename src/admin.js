@@ -20,8 +20,8 @@ async function validJobIds(env, ids) {
 }
 
 // ---------- invitations ----------
-route('POST', '/api/admin/invites', async (req, env, ctx, { user, url }) => {
-  const b = await readJson(req);
+// Creates a one-time sign-up link. Also used to approve a request to join and to invite a supplier's contact.
+export async function createInvite(env, user, origin, b) {
   const email = str(b.email, 200), name = str(b.name, 80);
   const role = b.role === 'admin' ? 'admin' : 'member';
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Enter a valid email address, or leave it empty.');
@@ -29,12 +29,18 @@ route('POST', '/api/admin/invites', async (req, env, ctx, { user, url }) => {
     throw new HttpError(409, 'This person already has an account. Add them to projects from People.');
   }
   const jobIds = await validJobIds(env, b.jobIds);
+  const supplierId = b.supplierId ? Number(b.supplierId) : null;
+  if (supplierId && !(await env.DB.prepare('SELECT 1 FROM suppliers WHERE id = ?').bind(supplierId).first())) throw new HttpError(400, 'Supplier not found.');
   const token = randomToken();
   const expires = new Date(Date.now() + INVITE_DAYS * 86400e3).toISOString();
-  const inv = await env.DB.prepare(`INSERT INTO invites (token_hash, email, name, role, job_ids, invited_by, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id, email, name, role, job_ids, created_at, expires_at`)
-    .bind(await sha256Hex(token), email, name, role, JSON.stringify(jobIds), user.id, expires).first();
-  return json({ invite: { ...inv, job_ids: jobIds, status: 'pending' }, link: `${url.origin}/#/invite/${token}` }, 201);
+  const inv = await env.DB.prepare(`INSERT INTO invites (token_hash, email, name, role, job_ids, invited_by, expires_at, supplier_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, email, name, role, job_ids, created_at, expires_at, supplier_id`)
+    .bind(await sha256Hex(token), email, name, supplierId ? 'member' : role, JSON.stringify(jobIds), user.id, expires, supplierId).first();
+  return { invite: { ...inv, job_ids: jobIds, status: 'pending' }, link: `${origin}/#/invite/${token}` };
+}
+
+route('POST', '/api/admin/invites', async (req, env, ctx, { user, url }) => {
+  return json(await createInvite(env, user, url.origin, await readJson(req)), 201);
 }, { admin: true });
 
 route('GET', '/api/admin/invites', async (req, env) => {
@@ -52,12 +58,12 @@ route('DELETE', '/api/admin/invites/(\\d+)', async (req, env, ctx, { params }) =
 }, { admin: true });
 
 route('GET', '/api/invites/([A-Za-z0-9_-]{20,64})', async (req, env, ctx, { params }) => {
-  const i = await env.DB.prepare(`SELECT i.*, u.name AS invited_by_name FROM invites i JOIN users u ON u.id = i.invited_by WHERE token_hash = ?`)
+  const i = await env.DB.prepare(`SELECT i.*, u.name AS invited_by_name, s.name AS supplier_name FROM invites i JOIN users u ON u.id = i.invited_by LEFT JOIN suppliers s ON s.id = i.supplier_id WHERE token_hash = ?`)
     .bind(await sha256Hex(params[0])).first();
   if (!i) throw new HttpError(404, 'This invitation link is not valid.');
   const status = inviteStatus(i);
   if (status !== 'pending') throw new HttpError(410, status === 'used' ? 'This invitation was already used. Sign in instead.' : 'This invitation has expired or was cancelled. Ask your admin for a new one.');
-  return json({ invite: { email: i.email, name: i.name, role: i.role, invitedBy: i.invited_by_name } });
+  return json({ invite: { email: i.email, name: i.name, role: i.role, invitedBy: i.invited_by_name, supplier: i.supplier_name || null } });
 }, { public: true });
 
 // Called by sign-up when an invite token is given.
@@ -72,8 +78,8 @@ export async function signupWithInvite(env, ctx, token, { email, name, pwHash })
   if (!claim.meta.changes) throw new HttpError(410, 'This invitation was already used.');
   let user;
   try {
-    user = await env.DB.prepare('INSERT INTO users (email, name, pw_hash, role) VALUES (?, ?, ?, ?) RETURNING id, email, name, role')
-      .bind(email, name, pwHash, i.role).first();
+    user = await env.DB.prepare('INSERT INTO users (email, name, pw_hash, role, supplier_id) VALUES (?, ?, ?, ?, ?) RETURNING id, email, name, role, supplier_id')
+      .bind(email, name, pwHash, i.role, i.supplier_id).first();
   } catch (e) {
     await env.DB.prepare('UPDATE invites SET used_at = NULL WHERE id = ?').bind(i.id).run();
     throw new HttpError(409, 'An account with this email already exists. Sign in instead.');
@@ -89,9 +95,9 @@ export async function signupWithInvite(env, ctx, token, { email, name, pwHash })
 
 // ---------- people ----------
 route('GET', '/api/admin/users', async (req, env) => {
-  const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.email, u.role, u.disabled, u.created_at, u.last_seen_at,
+  const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.email, u.role, u.disabled, u.created_at, u.last_seen_at, u.supplier_id, s.name AS supplier_name,
       (SELECT json_group_array(job_id) FROM members WHERE user_id = u.id) AS job_ids
-    FROM users u ORDER BY u.disabled, u.name`).all();
+    FROM users u LEFT JOIN suppliers s ON s.id = u.supplier_id ORDER BY u.disabled, u.name`).all();
   return json({ users: results.map((u) => ({ ...u, disabled: !!u.disabled, job_ids: JSON.parse(u.job_ids || '[]') })) });
 }, { admin: true });
 
@@ -179,4 +185,44 @@ route('GET', '/api/admin/reports', async (req, env) => {
       SUM(status = 'approved') AS approved, SUM(status = 'rejected') AS rejected, SUM(status = 'pending') AS pending
     FROM orders GROUP BY month ORDER BY month DESC LIMIT 12`);
   return json({ totals, users: users.map((u) => ({ ...u, disabled: !!u.disabled })), projects, supplies, months });
+}, { admin: true });
+
+// ---------- requests to join ----------
+// Anyone can ask for an account from the sign-in screen. Admins approve (which makes an invitation link to send) or decline.
+route('POST', '/api/access-requests', async (req, env) => {
+  const b = await readJson(req);
+  const name = str(b.name, 80), email = str(b.email, 200), phone = str(b.phone, 40), company = str(b.company, 120), message = str(b.message, 1000);
+  if (!name) throw new HttpError(400, 'Enter your name.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Enter a valid email address.');
+  const ip = req.headers.get('CF-Connecting-IP') || 'local';
+  const recent = await env.DB.prepare('SELECT COUNT(*) AS n FROM access_requests WHERE ip = ? AND created_at > ?').bind(ip, new Date(Date.now() - 3600e3).toISOString()).first();
+  if (recent.n >= 5) throw new HttpError(429, 'Too many requests. Try again in an hour.');
+  // Same answer whether or not the email exists, so the form can't be used to find out who has an account.
+  const exists = await env.DB.prepare('SELECT 1 FROM users WHERE email = ?').bind(email).first();
+  const open = await env.DB.prepare("SELECT 1 FROM access_requests WHERE email = ? AND status = 'pending'").bind(email).first();
+  if (!exists && !open) {
+    await env.DB.prepare('INSERT INTO access_requests (name, email, phone, company, message, ip) VALUES (?, ?, ?, ?, ?, ?)').bind(name, email, phone, company, message, ip).run();
+  }
+  return json({ ok: true }, 201);
+}, { public: true });
+
+route('GET', '/api/admin/access-requests', async (req, env, ctx, { url }) => {
+  const status = ['pending', 'approved', 'declined'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'pending';
+  const { results } = await env.DB.prepare(`SELECT r.id, r.name, r.email, r.phone, r.company, r.message, r.status, r.created_at, r.decided_at, u.name AS decided_by
+    FROM access_requests r LEFT JOIN users u ON u.id = r.decided_by WHERE r.status = ? ORDER BY r.id DESC LIMIT 200`).bind(status).all();
+  return json({ requests: results });
+}, { admin: true });
+
+route('POST', '/api/admin/access-requests/(\\d+)/(approve|decline)', async (req, env, ctx, { user, params, url }) => {
+  const id = Number(params[0]);
+  const r = await env.DB.prepare("SELECT * FROM access_requests WHERE id = ? AND status = 'pending'").bind(id).first();
+  if (!r) throw new HttpError(409, 'This request was already handled.');
+  if (params[1] === 'decline') {
+    await env.DB.prepare("UPDATE access_requests SET status = 'declined', decided_by = ?, decided_at = ? WHERE id = ?").bind(user.id, now(), id).run();
+    return json({ ok: true });
+  }
+  const b = await readJson(req);
+  const out = await createInvite(env, user, url.origin, { email: r.email, name: r.name, role: b.role, jobIds: b.jobIds, supplierId: b.supplierId });
+  await env.DB.prepare("UPDATE access_requests SET status = 'approved', decided_by = ?, decided_at = ?, invite_id = ? WHERE id = ?").bind(user.id, now(), out.invite.id, id).run();
+  return json({ ...out, request: { name: r.name, email: r.email, phone: r.phone } }, 201);
 }, { admin: true });

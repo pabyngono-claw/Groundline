@@ -120,7 +120,9 @@ async function renderEditor(jobId, date) {
 
   const val = () => Object.fromEntries(FIELDS.map(([k]) => [k, $(`#r-${k}`).value]));
   const fill = (f) => { for (const [k] of FIELDS) if (f[k] != null && $(`#r-${k}`)) $(`#r-${k}`).value = f[k]; };
-  const body = (submit) => ({ ...val(), transcript: $('#transcript').value, submit });
+  // Where the phone is, so the admin's map can show where the report was filed.
+  let pos = null; GL.devicePosition().then((p) => { pos = p; });
+  const body = (submit) => ({ ...val(), transcript: $('#transcript').value, submit, ...(pos ? { lat: pos.latitude, lng: pos.longitude } : {}) });
   const status = (t, s) => { $h('#vt').textContent = t; $h('#vs').textContent = s; };
 
   const save = async (submit) => {

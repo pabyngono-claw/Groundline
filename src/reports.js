@@ -1,6 +1,6 @@
 // Daily site reports. Field staff speak their report (Whisper turns it into text, the text model sorts it into
 // the report's sections), or let the AI draft it from the day's chat, photos and orders, then edit and submit.
-import { HttpError, json, str, readJson, route, now } from './http.js';
+import { HttpError, json, str, num, readJson, route, now } from './http.js';
 import { postMessage } from './core.js';
 import { transcribe, askJson, needAi } from './ai.js';
 import { emit } from './events.js';
@@ -54,11 +54,15 @@ route('PUT', '/api/jobs/(\\d+)/reports/(\\d{4}-\\d{2}-\\d{2})/mine', async (req,
   const vals = FIELDS.map((c) => f[c]).concat(transcript);
   const status = submit || before?.status === 'submitted' ? 'submitted' : 'draft';
   const t = now();
-  await env.DB.prepare(`INSERT INTO daily_reports (job_id, user_id, report_date, status, ${cols.join(', ')}, updated_at, submitted_at)
-      VALUES (?, ?, ?, ?, ${cols.map(() => '?').join(', ')}, ?, ?)
+  // Where the phone was when the report was saved, for the admin's map.
+  let lat = num(b.lat, -90, 90), lng = num(b.lng, -180, 180);
+  if (lat === null || lng === null) lat = lng = null;
+  await env.DB.prepare(`INSERT INTO daily_reports (job_id, user_id, report_date, status, ${cols.join(', ')}, updated_at, submitted_at, lat, lng)
+      VALUES (?, ?, ?, ?, ${cols.map(() => '?').join(', ')}, ?, ?, ?, ?)
       ON CONFLICT(job_id, user_id, report_date) DO UPDATE SET status = excluded.status, ${cols.map((c) => `${c} = excluded.${c}`).join(', ')},
-        updated_at = excluded.updated_at, submitted_at = COALESCE(daily_reports.submitted_at, excluded.submitted_at)`)
-    .bind(jobId, user.id, date, status, ...vals, t, status === 'submitted' ? t : null).run();
+        updated_at = excluded.updated_at, submitted_at = COALESCE(daily_reports.submitted_at, excluded.submitted_at),
+        lat = COALESCE(excluded.lat, daily_reports.lat), lng = COALESCE(excluded.lng, daily_reports.lng)`)
+    .bind(jobId, user.id, date, status, ...vals, t, status === 'submitted' ? t : null, lat, lng).run();
   const r = shapeReport(await env.DB.prepare(`${SELECT} WHERE r.job_id = ? AND r.user_id = ? AND r.report_date = ?`).bind(jobId, user.id, date).first());
   if (status === 'submitted' && before?.status !== 'submitted') {
     const day = new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });

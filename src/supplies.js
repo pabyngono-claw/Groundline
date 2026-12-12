@@ -1,6 +1,7 @@
 // Supplies catalog: admins add, edit and import supplies with images; project members search them.
 import { HttpError, json, str, num, readJson, readImage, route, now, parseCsv, IMAGE_TYPES } from './http.js';
 import { canSeeSupplies, serveObject } from './core.js';
+import { supplierIdFor } from './suppliers.js';
 
 const MAX_IMAGES = 8;
 const STOP = new Set('a an and are as at be by for from has in is it its of on or that the this to with image photo picture shows showing shown there which some appears close up view white background object item'.split(' '));
@@ -8,13 +9,13 @@ const STOP = new Set('a an and are as at be by for from has in is it its of on o
 const words = (text) => [...new Set(String(text).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
   .split(/[^a-z0-9#.\-/]+/).map((w) => w.replace(/^[.\-/]+|[.\-/]+$/g, '')).filter((w) => w.length > 1 && !STOP.has(w)))].slice(0, 12);
 
-const SUPPLY_COLS = `s.id, s.name, s.reference, s.description, s.category, s.unit, s.supplier, s.price_cents, s.active, s.created_at, s.updated_at,
+const SUPPLY_COLS = `s.id, s.name, s.reference, s.description, s.category, s.unit, s.supplier, s.supplier_id, s.price_cents, s.active, s.created_at, s.updated_at,
   (SELECT json_group_array(id) FROM (SELECT id FROM supply_images WHERE supply_id = s.id ORDER BY id)) AS image_ids`;
 const shape = (s, admin) => {
   const ids = JSON.parse(s.image_ids || '[]');
   const out = {
     id: s.id, name: s.name, reference: s.reference, description: s.description, category: s.category, unit: s.unit,
-    supplier: s.supplier, price: s.price_cents === null ? null : s.price_cents / 100, active: !!s.active,
+    supplier: s.supplier, supplierId: s.supplier_id, price: s.price_cents === null ? null : s.price_cents / 100, active: !!s.active,
     images: ids.map((id) => ({ id, url: `/api/supply-images/${id}` })),
   };
   if (admin) { out.createdAt = s.created_at; out.updatedAt = s.updated_at; }
@@ -40,6 +41,16 @@ function fields(b, partial) {
   if (!partial && !f.reference) throw new HttpError(400, 'Give the supply a reference.');
   if (partial && f.name === '') throw new HttpError(400, 'Give the supply a name.');
   if (partial && f.reference === '') throw new HttpError(400, 'Give the supply a reference.');
+  return f;
+}
+
+// Link a supply to a supplier record: by supplierId when the form picked one, else by the typed supplier name.
+async function withSupplier(env, f, b) {
+  if (b.supplierId !== undefined && b.supplierId !== null && b.supplierId !== '') {
+    const s = await env.DB.prepare('SELECT id, name FROM suppliers WHERE id = ?').bind(Number(b.supplierId)).first();
+    if (!s) throw new HttpError(400, 'Supplier not found.');
+    f.supplier = s.name; f.supplier_id = s.id;
+  } else if (f.supplier !== undefined) f.supplier_id = await supplierIdFor(env, f.supplier);
   return f;
 }
 
@@ -116,10 +127,11 @@ route('GET', '/api/admin/supplies', async (req, env, ctx, { url }) => {
 }, { admin: true });
 
 route('POST', '/api/admin/supplies', async (req, env, ctx, { user }) => {
-  const f = fields(await readJson(req), false);
+  const b = await readJson(req);
+  const f = await withSupplier(env, fields(b, false), b);
   try {
-    const s = await env.DB.prepare(`INSERT INTO supplies (name, reference, description, category, unit, supplier, price_cents, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`).bind(f.name, f.reference, f.description, f.category, f.unit, f.supplier, f.price_cents, user.id).first();
+    const s = await env.DB.prepare(`INSERT INTO supplies (name, reference, description, category, unit, supplier, supplier_id, price_cents, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`).bind(f.name, f.reference, f.description, f.category, f.unit, f.supplier, f.supplier_id, f.price_cents, user.id).first();
     return json({ supply: shape(await env.DB.prepare(`SELECT ${SUPPLY_COLS} FROM supplies s WHERE s.id = ?`).bind(s.id).first(), true) }, 201);
   } catch (e) {
     if (String(e.message).includes('UNIQUE')) throw new HttpError(409, `A supply with reference ${f.reference} already exists.`);
@@ -130,7 +142,7 @@ route('POST', '/api/admin/supplies', async (req, env, ctx, { user }) => {
 route('PATCH', '/api/admin/supplies/(\\d+)', async (req, env, ctx, { params }) => {
   const id = Number(params[0]);
   const b = await readJson(req);
-  const f = fields(b, true);
+  const f = await withSupplier(env, fields(b, true), b);
   if (typeof b.active === 'boolean') f.active = b.active ? 1 : 0;
   const keys = Object.keys(f);
   if (!keys.length) throw new HttpError(400, 'Nothing to change.');
@@ -195,11 +207,12 @@ route('POST', '/api/admin/supplies/import', async (req, env, ctx, { user }) => {
     seen.add(key);
     const exists = await env.DB.prepare('SELECT id FROM supplies WHERE reference = ?').bind(f.reference).first();
     if (exists) updated++; else created++;
-    stmts.push(env.DB.prepare(`INSERT INTO supplies (name, reference, description, category, unit, supplier, price_cents, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    const sid = await supplierIdFor(env, f.supplier);
+    stmts.push(env.DB.prepare(`INSERT INTO supplies (name, reference, description, category, unit, supplier, supplier_id, price_cents, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(reference) DO UPDATE SET name = excluded.name, description = excluded.description, category = excluded.category,
-        unit = excluded.unit, supplier = excluded.supplier, price_cents = excluded.price_cents, active = 1, updated_at = ?`)
-      .bind(f.name, f.reference, f.description, f.category, f.unit, f.supplier, f.price_cents, user.id, now()));
+        unit = excluded.unit, supplier = excluded.supplier, supplier_id = excluded.supplier_id, price_cents = excluded.price_cents, active = 1, updated_at = ?`)
+      .bind(f.name, f.reference, f.description, f.category, f.unit, f.supplier, sid, f.price_cents, user.id, now()));
   }
   for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
   return json({ created, updated, errors });

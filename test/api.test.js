@@ -31,7 +31,7 @@ function live(who, jobId) {
 }
 const until = async (fn, ms = 3000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = fn(); if (v) return v; await new Promise((r) => setTimeout(r, 50)); } return null; };
 
-const A = client(), B = client(), C = client();
+const A = client(), B = client(), C = client(), S = client();
 let job;
 
 async function invite(admin, body = {}) {
@@ -399,6 +399,121 @@ test('integrations: read-only API keys, webhooks and CSV exports', async () => {
   assert.ok((await A('/api/admin/webhooks')).data.webhooks[0].lastError);
   assert.equal((await A(`/api/admin/webhooks/${h.data.webhook.id}`, { method: 'PATCH', body: { active: false } })).data.webhook.active, false);
   assert.equal((await A(`/api/admin/webhooks/${h.data.webhook.id}`, { method: 'DELETE' })).status, 200);
+});
+
+test('projects have an exact location, check-ins and reports place people on the map', async () => {
+  assert.equal((await B(`/api/jobs/${job.id}`, { method: 'PATCH', body: { lat: 40.7484, lng: -73.9857 } })).status, 403);
+  assert.equal((await A(`/api/jobs/${job.id}`, { method: 'PATCH', body: { lat: 40.7484 } })).status, 400, 'both coordinates are needed');
+  const p = await A(`/api/jobs/${job.id}`, { method: 'PATCH', body: { lat: 40.7484, lng: -73.9857, locationNote: 'Gate 3, park on 34th St' } });
+  assert.equal(p.status, 200); assert.equal(p.data.job.lat, 40.7484); assert.equal(p.data.job.location_note, 'Gate 3, park on 34th St'); assert.equal(p.data.job.name, 'Riverside Medical');
+  const made = await A('/api/jobs', { method: 'POST', body: { name: 'Harbor Lofts', address: '1 Pier Rd', lat: 40.70, lng: -74.01 } });
+  assert.equal(made.data.job.lat, 40.70);
+  const lb = await live(A, job.id);
+  const ci = await B(`/api/jobs/${job.id}/checkins`, { method: 'POST', body: { kind: 'in', lat: 40.7485, lng: -73.9858, accuracy: 12 } });
+  assert.equal(ci.status, 201); assert.ok(ci.data.checkin.distance < 50);
+  assert.ok(await until(() => lb.inbox.find((e) => e.type === 'message' && e.message.body === 'Marco checked in on site.')));
+  lb.ws.close();
+  const far = await B(`/api/jobs/${job.id}/checkins`, { method: 'POST', body: { kind: 'out', lat: 40.76, lng: -73.98 } });
+  assert.ok(far.data.checkin.distance > 1000);
+  assert.equal((await B(`/api/jobs/${job.id}/checkins/me`)).data.last.kind, 'out');
+  assert.equal((await C(`/api/jobs/${made.data.job.id}/checkins`, { method: 'POST', body: { kind: 'in' } })).status, 404);
+  // A report saved with the phone's location shows on the admin map.
+  const today = new Date().toISOString().slice(0, 10);
+  await B(`/api/jobs/${job.id}/reports/${today}/mine`, { method: 'PUT', body: { workDone: '- Formwork', lat: 40.7483, lng: -73.9856 } });
+  const m = (await A('/api/map')).data;
+  assert.ok(m.projects.find((x) => x.name === 'Harbor Lofts' && x.lat === 40.70));
+  assert.equal(m.projects.find((x) => x.id === job.id).checked_in_today, 1);
+  assert.equal(m.checkins.length, 2); assert.ok(m.reports.some((r) => r.user_name === 'Marco'));
+  const marco = (await A('/api/admin/users')).data.users.find((u) => u.name === 'Marco');
+  assert.equal((await A(`/api/map?userId=${marco.id}`)).data.photos.every((x) => x.user_id === marco.id), true);
+  const mb = (await B('/api/map')).data;
+  assert.equal(mb.checkins.length, 0, 'only admins see where people checked in'); assert.equal(mb.reports.length, 0);
+  assert.ok(mb.projects.every((x) => x.id !== made.data.job.id), 'people only see their own projects');
+});
+
+test('suppliers have a location on the map and can have their own contacts', async () => {
+  let list = (await A('/api/suppliers')).data.suppliers;
+  assert.ok(list.length === 0 || list.every((x) => x.name), 'suppliers typed on supplies become supplier records');
+  assert.equal((await B('/api/admin/suppliers', { method: 'POST', body: { name: 'X' } })).status, 403);
+  const s = await A('/api/admin/suppliers', { method: 'POST', body: { name: 'Valley Supply', phone: '+1 555 0100', email: 'sales@valley.test', address: '9 Mill Rd', lat: 40.73, lng: -73.99 } });
+  assert.equal(s.status, 201); const sup = s.data.supplier;
+  assert.equal((await A('/api/admin/suppliers', { method: 'POST', body: { name: 'valley supply' } })).status, 409);
+  const linked = await A(`/api/admin/supplies/${cement.id}`, { method: 'PATCH', body: { supplierId: sup.id } });
+  assert.equal(linked.data.supply.supplier, 'Valley Supply'); assert.equal(linked.data.supply.supplierId, sup.id);
+  const typed = await A(`/api/admin/supplies/${rebar.id}`, { method: 'PATCH', body: { supplier: 'Acme Steel' } });
+  assert.ok(typed.data.supply.supplierId, 'typing a new supplier name creates the supplier');
+  list = (await B('/api/suppliers')).data.suppliers;
+  assert.ok(list.find((x) => x.name === 'Valley Supply').supplies >= 1);
+  assert.ok((await B('/api/map')).data.suppliers.some((x) => x.name === 'Valley Supply'), 'crews see suppliers on the map');
+  const renamed = await A(`/api/admin/suppliers/${sup.id}`, { method: 'PATCH', body: { ...sup, name: 'Valley Supply Co' } });
+  assert.equal(renamed.data.supplier.name, 'Valley Supply Co');
+  assert.equal((await A(`/api/supplies/${cement.id}`)).data.supply.supplier, 'Valley Supply Co');
+  // Invite the supplier's salesperson: they get an account linked to the supplier.
+  const inv = await A('/api/admin/invites', { method: 'POST', body: { name: 'Sal', email: 'sal@valley.test', supplierId: sup.id } });
+  const tok = inv.data.link.split('#/invite/')[1];
+  assert.equal((await S(`/api/invites/${tok}`)).data.invite.supplier, 'Valley Supply Co');
+  const su = await S('/api/auth/signup', { method: 'POST', body: { email: 'sal@valley.test', name: 'Sal', password: 'password9', invite: tok } });
+  assert.equal(su.status, 201); assert.equal((await S('/api/me')).data.user.supplierId, sup.id);
+  assert.equal((await S('/api/jobs')).data.jobs.length, 0);
+  // Orders can be viewed by person, project and supplier; the supplier sees approved orders for its own supplies.
+  const byS = (await A(`/api/orders?supplierId=${sup.id}`)).data.orders;
+  assert.ok(byS.length >= 1 && byS.every((o) => o.items.some((i) => i.supplierId === sup.id)));
+  const marco = (await A('/api/admin/users')).data.users.find((u) => u.name === 'Marco');
+  assert.ok((await A(`/api/orders?userId=${marco.id}`)).data.orders.every((o) => o.user.id === marco.id));
+  assert.ok((await A(`/api/orders?jobId=${job.id}`)).data.orders.every((o) => o.job.id === job.id));
+  const salOrders = (await S('/api/orders')).data.orders;
+  assert.ok(salOrders.length >= 1 && salOrders.every((o) => o.status === 'approved' && o.items.every((i) => i.supplierId === sup.id)), 'only their lines, only approved');
+});
+
+test('people can ask to join, and the admin approves with an invitation link', async () => {
+  const R = client();
+  assert.equal((await R('/api/access-requests', { method: 'POST', body: { name: 'Lea', email: 'bad' } })).status, 400);
+  assert.equal((await R('/api/access-requests', { method: 'POST', body: { name: 'Lea', email: 'lea@site.test', phone: '+33 6 00 00 00 00', company: 'Lea Plumbing', message: 'Plumber on Riverside' } })).status, 201);
+  assert.equal((await R('/api/access-requests', { method: 'POST', body: { name: 'Lea', email: 'lea@site.test' } })).status, 201, 'asking twice is fine');
+  assert.equal((await R('/api/access-requests', { method: 'POST', body: { name: 'Ana', email: 'ana@site.test' } })).status, 201, 'same answer for an existing account');
+  assert.equal((await B('/api/admin/access-requests')).status, 403);
+  const reqs = (await A('/api/admin/access-requests')).data.requests;
+  assert.equal(reqs.length, 1); assert.equal(reqs[0].company, 'Lea Plumbing');
+  const ok = await A(`/api/admin/access-requests/${reqs[0].id}/approve`, { method: 'POST', body: { jobIds: [job.id] } });
+  assert.equal(ok.status, 201); assert.match(ok.data.link, /#\/invite\//); assert.equal(ok.data.request.phone, '+33 6 00 00 00 00');
+  assert.equal((await A(`/api/admin/access-requests/${reqs[0].id}/decline`, { method: 'POST' })).status, 409);
+  const tok = ok.data.link.split('#/invite/')[1];
+  const s = await R('/api/auth/signup', { method: 'POST', body: { email: 'lea@site.test', name: 'Lea', password: 'password7', invite: tok } });
+  assert.equal(s.status, 201); assert.equal((await R('/api/jobs')).data.jobs[0].id, job.id);
+  await R('/api/access-requests', { method: 'POST', body: { name: 'Spam', email: 'spam@x.test' } });
+  const sp = (await A('/api/admin/access-requests')).data.requests[0];
+  assert.equal((await A(`/api/admin/access-requests/${sp.id}/decline`, { method: 'POST' })).status, 200);
+  assert.equal((await A('/api/admin/access-requests?status=declined')).data.requests.length, 1);
+});
+
+test('direct messages between people and with supplier contacts', async () => {
+  const sal = (await A('/api/admin/users')).data.users.find((u) => u.name === 'Sal');
+  const marco = (await A('/api/admin/users')).data.users.find((u) => u.name === 'Marco');
+  const ana = (await A('/api/admin/users')).data.users.find((u) => u.name === 'Ana');
+  const cB = (await B('/api/contacts')).data.contacts;
+  assert.ok(cB.some((c) => c.id === sal.id && c.supplier) && cB.some((c) => c.id === ana.id));
+  const conv = await B('/api/conversations', { method: 'POST', body: { userId: sal.id } });
+  assert.equal(conv.status, 201); const cid = conv.data.conversation.id;
+  assert.equal((await B('/api/conversations', { method: 'POST', body: { userId: sal.id } })).data.conversation.id, cid, 'one conversation per pair');
+  const ls = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(`${wsBase}/api/conversations/${cid}/live`, { headers: { cookie: S.cookie() } });
+    const inbox = []; ws.onmessage = (e) => inbox.push(JSON.parse(e.data)); ws.onopen = () => resolve({ ws, inbox }); ws.onerror = () => reject(new Error('refused'));
+  });
+  const m = await B(`/api/conversations/${cid}/messages`, { method: 'POST', body: { body: 'Can you deliver 40 bags Tuesday?', clientId: 'dm-retry-000001' } });
+  assert.equal(m.status, 201);
+  assert.equal((await B(`/api/conversations/${cid}/messages`, { method: 'POST', body: { body: 'Can you deliver 40 bags Tuesday?', clientId: 'dm-retry-000001' } })).status, 200);
+  assert.ok(await until(() => ls.inbox.find((e) => e.type === 'message' && /40 bags/.test(e.message.body))));
+  ls.ws.close();
+  assert.equal((await S('/api/conversations/unread')).data.unread, 1);
+  const list = (await S('/api/conversations')).data.conversations;
+  assert.equal(list[0].other.name, 'Marco'); assert.equal(list[0].unread, 1);
+  await S(`/api/conversations/${cid}/read`, { method: 'POST', body: { lastId: m.data.message.id } });
+  assert.equal((await S('/api/conversations/unread')).data.unread, 0);
+  assert.equal((await S(`/api/conversations/${cid}/messages`, { method: 'POST', body: { body: 'Yes, 8am' } })).status, 201);
+  assert.equal((await B(`/api/conversations/${cid}/messages`)).data.messages.length, 2);
+  assert.equal((await C(`/api/conversations/${cid}/messages`)).status, 404, 'outsiders cannot read it');
+  assert.equal((await S('/api/contacts')).data.contacts.some((c) => c.supplier), false, 'suppliers cannot message other suppliers');
+  assert.ok(marco && ana);
 });
 
 test('sign-in is rate limited after repeated failures', async () => {

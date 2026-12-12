@@ -72,19 +72,26 @@ const ICON = {
   supplies: '<path d="M20 7 12 3 4 7v10l8 4 8-4zm-8 11.8L6 16V9.2l6 3zm1-8.4L7.2 7.5 12 5.1l4.8 2.4z"/>',
   people: '<path d="M16 11a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm-8 0a3 3 0 1 0-3-3 3 3 0 0 0 3 3zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/>',
   reports: '<path d="M5 9h3v10H5zm5.5-4h3v14h-3zM16 13h3v6h-3z"/>',
+  more: '<path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/>',
 };
-// Extra screens from feature scripts (public/js/*.js) add themselves here through GL.addNav.
+// Bottom bar. Feature scripts (public/js/*.js) add their screens through GL.addNav.
 const extraNav = [];
-function showNav(active, pending = 0) {
-  const href = k => k === 'projects' || k === 'orders' ? `#/${k}` : `#/admin/${k}`;
-  const items = [['projects', 'Projects', href('projects')], ['orders', isAdmin() ? 'Approvals' : 'Orders', href('orders')]];
-  for (const n of extraNav) if (!n.admin && !(n.adminLabel && isAdmin())) items.push([n.key, n.label, n.href]);
-  if (isAdmin()) {
-    items.push(['supplies', 'Supplies', href('supplies')], ['people', 'People', href('people')], ['reports', 'Reports', href('reports')]);
-    for (const n of extraNav) if (n.admin || n.adminLabel) items.splice(n.adminAt ?? items.length, 0, [n.key, n.adminLabel || n.label, n.adminHref || n.href]);
-  }
-  nav.innerHTML = items.map(([k, label, h]) => `<a href="${h}" ${k === active ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICON[k]}</svg>${label}${k === 'orders' && pending ? `<span class="dot">${pending}</span>` : ''}</a>`).join('');
+const badges = {}; // nav key -> number shown on the icon
+const navKind = () => (isAdmin() ? 'admin' : me && me.supplierId ? 'supplier' : 'member');
+const NAV_ORDER = { admin: ['projects', 'messages', 'map', 'schedule', 'orders', 'more'], member: ['projects', 'messages', 'map', 'schedule', 'orders'], supplier: ['messages', 'orders'] };
+let navActive = '';
+function showNav(active, pending) {
+  if (pending !== undefined) badges.orders = pending;
+  if (['supplies', 'people', 'reports', 'suppliers'].includes(active)) active = 'more';
+  navActive = active;
+  const items = { projects: ['Projects', '#/projects'], orders: [isAdmin() ? 'Approvals' : 'Orders', '#/orders'], more: ['More', '#/admin'] };
+  for (const n of extraNav) items[n.key] = [(isAdmin() && n.adminLabel) || n.label, n.href];
+  nav.innerHTML = NAV_ORDER[navKind()].filter(k => items[k]).map(k => `<a href="${items[k][1]}" ${k === active ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICON[k]}</svg>${items[k][0]}<span class="dot" data-badge="${k}" ${badges[k] ? '' : 'hidden'}>${badges[k] || ''}</span></a>`).join('');
   nav.hidden = false;
+}
+function setBadge(key, n) {
+  badges[key] = n;
+  const el = nav.querySelector(`[data-badge="${key}"]`); if (el) { el.textContent = n || ''; el.hidden = !n; }
 }
 const brandTop = (title, right = '') => { top.innerHTML = `<img class="logo" src="/icon.svg" alt=""><h1>${esc(title)}</h1>${right}`; };
 function screen(navKey, title, right) { cur = null; map = null; closeLive(); compose.hidden = true; brandTop(title, right); if (navKey) showNav(navKey); else nav.hidden = true; }
@@ -135,7 +142,7 @@ async function renderAuth(mode, token) {
       <div class="err" id="ae" role="alert"></div>
       <button class="btn" type="submit">${up ? 'Create account' : 'Sign in'}</button>
     </form>
-    ${mode === 'signin' ? '<p class="muted" style="margin-top:16px">New here? Ask your admin for an invitation link.</p>' : mode === 'invite' ? '<a class="link" href="#/signin">I already have an account</a>' : ''}`}</div>`;
+    ${mode === 'signin' ? '<p class="muted" style="margin-top:16px">New here? <a class="link" href="#/request">Ask for access</a> or get an invitation link from your admin.</p>' : mode === 'invite' ? '<a class="link" href="#/signin">I already have an account</a>' : ''}`}</div>`;
   const f = $('#af'); if (!f) return;
   f.onsubmit = async e => {
     e.preventDefault(); const b = $('#af .btn'); b.disabled = true; $('#ae').textContent = '';
@@ -157,7 +164,7 @@ async function renderProjects() {
   view.innerHTML = '<div class="pad"><p class="empty">Loading projects</p></div>';
   try { jobs = (await api('/api/jobs')).jobs; } catch (e) { view.innerHTML = `<div class="pad err">${esc(e.message)}</div>`; return; }
   const pending = jobs.reduce((a, j) => a + j.pending_orders, 0);
-  if (isAdmin()) showNav('projects', pending);
+  if (isAdmin()) setBadge('orders', pending);
   view.innerHTML = `<div class="pad">
     ${isAdmin() ? '<button class="btn" id="nj" style="margin:0 0 14px">New project</button>' : ''}
     ${jobs.length ? jobs.map(j => `<a class="card job" href="#/project/${j.id}/chat" style="text-decoration:none"><div class="av" style="background:${color(j.id)}">${initials(j.name)}</div>
@@ -165,9 +172,7 @@ async function renderProjects() {
       <p>${j.member_count} ${j.member_count === 1 ? 'person' : 'people'}${j.pending_orders ? ` · <b style="color:var(--ort)">${j.pending_orders} order${j.pending_orders > 1 ? 's' : ''} waiting</b>` : ''}</p></div></a>`).join('')
       : `<div class="empty"><h2 style="font-size:28px;color:var(--ink)">No projects yet</h2><p>${isAdmin() ? 'Create your first project, then invite your crew from People.' : 'Your admin will add you to a project. It will show up here.'}</p></div>`}</div>`;
   GL.hooks.projects.forEach(f => f(view.firstElementChild));
-  if (isAdmin()) $('#nj').onclick = () => sheet(`<h2>New project</h2><form class="sf"><label class="f" for="jn">Project name</label><input class="in" id="jn" required maxlength="120" placeholder="Riverside Medical, level 3">
-    <label class="f" for="ja">Address (optional)</label><input class="in" id="ja" maxlength="200"><div class="err" role="alert"></div><button class="btn" type="submit">Create project</button></form>`,
-    async s => { const { job } = await api('/api/jobs', { method: 'POST', body: { name: $('#jn', s).value, address: $('#ja', s).value } }); go(`#/project/${job.id}/chat`); });
+  if (isAdmin()) $('#nj').onclick = () => GL.editProject(null);
 }
 
 // ---------- one project ----------
@@ -180,8 +185,9 @@ async function renderProject(id, tab) {
     openLive(id);
   }
   cur.tab = tab; map = null; nav.hidden = true;
-  top.innerHTML = `<a class="ib" href="#/projects" aria-label="Back to projects" style="display:grid;place-items:center;text-decoration:none">&#8592;</a><h1>${esc(cur.name)}<span class="sub">${cur.members.length} ${cur.members.length === 1 ? 'person' : 'people'}${cur.address ? ' · ' + esc(cur.address) : ''}</span></h1><button class="chip" id="ppl">People</button>`;
+  top.innerHTML = `<a class="ib" href="#/projects" aria-label="Back to projects" style="display:grid;place-items:center;text-decoration:none">&#8592;</a><h1>${esc(cur.name)}<span class="sub">${cur.members.length} ${cur.members.length === 1 ? 'person' : 'people'}${cur.address ? ' · ' + esc(cur.address) : ''}</span></h1><button class="chip" id="ppl">Info</button>`;
   $('#ppl').onclick = projectPeople;
+  GL.hooks.projectTop.forEach(f => f(top, cur));
   view.innerHTML = `<div class="tabs" role="tablist">${TABS.map(([t, l]) => `<button role="tab" aria-selected="${t === tab}" data-tab="${t}">${l}</button>`).join('')}</div><div id="pane" style="flex:1;display:flex;flex-direction:column;min-height:0;overflow-y:auto"></div>`;
   $$('[data-tab]').forEach(b => b.onclick = () => go(`#/project/${id}/${b.dataset.tab}`));
   compose.hidden = tab !== 'chat';
@@ -198,7 +204,7 @@ async function projectPeople() {
   if (admin) { try { users = (await api('/api/admin/users')).users.filter(u => !u.disabled); } catch (e) { toast(e.message); } }
   const inIds = new Set(cur.members.map(m => m.id));
   const others = users.filter(u => !inIds.has(u.id));
-  const s = sheet(`<h2>People on this project</h2>
+  const s = sheet(`<h2>${esc(cur.name)}</h2><div id="pinfo"></div><div class="sec">People on this project (${cur.members.length})</div>
     <ul class="people">${cur.members.map(m => `<li><span>${esc(m.name)}${m.account_role === 'admin' ? ' <span class="pill admin">Admin</span>' : ''}</span>${admin && m.id !== me.id ? `<button class="link" data-rm="${m.id}">Remove</button>` : ''}</li>`).join('')}</ul>
     ${admin ? `<form class="sf" style="margin-top:16px">${others.length ? `<label class="f" for="addu">Add someone who already has an account</label>
       <select class="in" id="addu">${others.map(u => `<option value="${u.id}">${esc(u.name)} (${esc(u.email)})</option>`).join('')}</select>
@@ -209,8 +215,9 @@ async function projectPeople() {
     try { await api(`/api/jobs/${cur.id}/members/${b.dataset.rm}`, { method: 'DELETE' }); s.close(); await refreshProject(); toast('Removed from the project'); } catch (e) { toast(e.message); }
   });
   const inv = $('#invnew', s); if (inv) inv.onclick = () => { s.close(); inviteSheet([cur.id]); };
+  GL.hooks.projectInfo.forEach(f => f($('#pinfo', s), cur, s));
 }
-async function refreshProject() { const d = await api(`/api/jobs/${cur.id}`); cur.members = d.members; const sub = $('.top .sub'); if (sub) sub.textContent = `${cur.members.length} ${cur.members.length === 1 ? 'person' : 'people'}${cur.address ? ' · ' + cur.address : ''}`; }
+async function refreshProject() { const d = await api(`/api/jobs/${cur.id}`); Object.assign(cur, d.job); cur.members = d.members; const sub = $('.top .sub'); if (sub) sub.textContent = `${cur.members.length} ${cur.members.length === 1 ? 'person' : 'people'}${cur.address ? ' · ' + cur.address : ''}`; }
 
 // chat
 async function renderChat() {
@@ -340,7 +347,7 @@ function supplyDetail(s) {
   sheet(`<h2>${esc(s.name)}</h2><div class="ref" style="font:600 14px ui-monospace,Menlo,monospace;color:var(--st)">${esc(s.reference)}</div>
     ${s.images.length ? `<div class="gallery">${s.images.map(i => `<img src="${esc(i.url)}" alt="${esc(s.name)}">`).join('')}</div>` : ''}
     ${s.description ? `<p style="white-space:pre-wrap">${esc(s.description)}</p>` : ''}
-    <ul class="items">${[['Category', s.category], ['Unit', s.unit], ['Supplier', s.supplier], ['Price', s.price != null ? money(s.price) + ' per ' + s.unit : '']].filter(r => r[1]).map(r => `<li><span class="muted">${r[0]}</span><span>${esc(r[1])}</span></li>`).join('')}</ul>`);
+    <ul class="items">${[['Category', s.category], ['Unit', s.unit], ['Supplier', s.supplier], ['Price', s.price != null ? money(s.price) + ' per ' + s.unit : '']].filter(r => r[1]).map(r => `<li><span class="muted">${r[0]}</span><span>${r[0] === 'Supplier' && s.supplierId ? `<button class="link" type="button" data-supcard="${s.supplierId}" style="padding:0;min-height:0">${esc(r[1])}</button>` : esc(r[1])}</span></li>`).join('')}</ul>`);
 }
 function reviewOrder() {
   const c = cartOf(cur.id); const lines = [...c.values()];
@@ -362,7 +369,7 @@ function orderCard(o, { showProject } = {}) {
   const canCancel = o.status === 'pending' && me && (o.user.id === me.id || isAdmin());
   return `<div class="card" data-oid="${o.id}"><div class="row"><b>Order ${o.id}${showProject ? ` · ${esc(o.job.name)}` : ''}</b><span class="pill ${o.status}">${STATUS[o.status]}</span></div>
     <div class="muted">${esc(o.user.name)}, ${time(o.createdAt)}${o.neededBy ? ` · needed by ${day(o.neededBy)}` : ''}</div>
-    <ul class="items">${o.items.map(i => `<li><span>${esc(i.name)} <span class="muted">${esc(i.reference)}</span></span><span class="num">${qty(i.quantity)} ${esc(i.unit)}</span></li>`).join('')}</ul>
+    <ul class="items">${o.items.map(i => `<li><span>${esc(i.name)} <span class="muted">${esc(i.reference)}${i.supplier ? ` · ${esc(i.supplier)}` : ''}</span></span><span class="num">${qty(i.quantity)} ${esc(i.unit)}</span></li>`).join('')}</ul>
     ${o.note ? `<p style="margin:6px 0">${esc(o.note)}</p>` : ''}
     ${o.decidedAt ? `<p class="muted" style="margin:6px 0">${STATUS[o.status]} by ${esc(o.decidedBy)}, ${time(o.decidedAt)}${o.decisionNote ? `: ${esc(o.decisionNote)}` : ''}</p>` : ''}
     ${canDecide || canCancel ? `<div class="row2" style="margin-top:8px">${canDecide ? `<button class="btn sm" data-approve="${o.id}">Approve</button><button class="btn sm alt" data-reject="${o.id}">Reject</button>` : ''}${canCancel && !canDecide ? `<button class="btn sm ghost" data-cancel="${o.id}">Cancel order</button>` : ''}</div>` : ''}</div>`;
@@ -392,24 +399,47 @@ async function renderOrdersTab() {
     bindOrderActions(box, renderOrdersTab);
   } catch (e) { $h('#olist').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
-async function renderOrders(filter = isAdmin() ? 'pending' : '') {
-  screen('orders', isAdmin() ? 'Approvals' : 'My orders');
+// Orders: admins see everything and can narrow by person, project and supplier. Supplier contacts see approved orders for their supplies.
+async function renderOrders(filter = isAdmin() ? 'pending' : '', f2 = {}) {
+  const sup = navKind() === 'supplier';
+  if (sup) filter = 'approved';
+  screen('orders', isAdmin() ? 'Approvals' : sup ? 'Orders for you' : 'My orders');
   const f = ['pending', 'approved', 'rejected', ''];
-  view.innerHTML = `<div class="tabs" role="tablist">${f.map(k => `<button role="tab" aria-selected="${k === filter}" data-f="${k}">${k ? STATUS[k] : 'All'}</button>`).join('')}</div><div class="pad" id="olist"><p class="empty">Loading orders</p></div>`;
-  $$('[data-f]').forEach(b => b.onclick = () => renderOrders(b.dataset.f));
+  view.innerHTML = `${sup ? '' : `<div class="tabs" role="tablist">${f.map(k => `<button role="tab" aria-selected="${k === filter}" data-f="${k}">${k ? STATUS[k] : 'All'}</button>`).join('')}</div>`}
+    ${isAdmin() ? '<div class="bar mapbar" id="ofil"><select class="in" id="ou" aria-label="Person"><option value="">Everyone</option></select><select class="in" id="oj" aria-label="Project"><option value="">All projects</option></select><select class="in" id="os" aria-label="Supplier"><option value="">All suppliers</option></select></div>' : ''}
+    <div class="pad" id="olist"><p class="empty">Loading orders</p></div>`;
+  $$('[data-f]').forEach(b => b.onclick = () => renderOrders(b.dataset.f, f2));
+  if (isAdmin()) {
+    Promise.all([api('/api/admin/users'), api('/api/jobs'), api('/api/suppliers?all=1')]).then(([u, j, sp]) => {
+      const fill = (id, list, key) => { const el = $(id); if (!el) return; el.insertAdjacentHTML('beforeend', list.map(x => `<option value="${x.id}" ${String(f2[key] || '') === String(x.id) ? 'selected' : ''}>${esc(x.name)}</option>`).join('')); el.onchange = () => renderOrders(filter, { ...f2, [key]: el.value }); };
+      fill('#ou', u.users.filter(x => !x.supplier_id), 'userId'); fill('#oj', j.jobs, 'jobId'); fill('#os', sp.suppliers, 'supplierId');
+    }).catch(() => {});
+  }
+  const qs = new URLSearchParams(Object.entries({ status: filter, ...f2 }).filter(([, v]) => v)).toString();
   try {
-    const { orders } = await api(`/api/orders${filter ? `?status=${filter}` : ''}`);
+    const { orders } = await api(`/api/orders${qs ? `?${qs}` : ''}`);
     const box = $('#olist'); if (!box) return;
-    box.innerHTML = orders.length ? orders.map(o => orderCard(o, { showProject: true })).join('') : `<p class="empty">${filter === 'pending' ? 'Nothing waiting for approval.' : 'No orders here.'}</p>`;
-    bindOrderActions(box, () => renderOrders(filter));
-    if (isAdmin() && filter === 'pending') showNav('orders', orders.length);
+    const narrowed = Object.values(f2).some(Boolean);
+    box.innerHTML = (narrowed && orders.length ? `<p class="muted">${orders.length} order${orders.length === 1 ? '' : 's'}</p>` : '') + (orders.length ? orders.map(o => orderCard(o, { showProject: true })).join('')
+      : `<p class="empty">${sup ? 'No approved orders for your supplies yet.' : filter === 'pending' && !narrowed ? 'Nothing waiting for approval.' : 'No orders here.'}</p>`);
+    bindOrderActions(box, () => renderOrders(filter, f2));
+    if (isAdmin() && filter === 'pending' && !narrowed) setBadge('orders', orders.length);
   } catch (e) { $h('#olist').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+// ---------- admin: everything else ----------
+async function renderMore() {
+  screen('more', 'More');
+  const items = [['#/admin/supplies', 'Supplies and suppliers', 'Catalog, suppliers with their location and contacts'], ['#/admin/people', 'People', 'Invitations, requests to join, projects and access'],
+    ['#/admin/reports', 'Reports', 'Totals, people, projects, supplies, orders'], ['#/admin/integrations', 'Exports and connections', 'Excel files, Zapier, Make, API keys']];
+  view.innerHTML = `<div class="pad">${items.map(([h, t, d]) => `<a class="card morelink" href="${h}"><div><b>${t}</b>${h === '#/admin/people' ? '<span class="dot inline" id="reqdot" hidden></span>' : ''}<div class="muted">${d}</div></div><span class="muted">›</span></a>`).join('')}</div>`;
+  try { const { requests } = await api('/api/admin/access-requests'); const d = $('#reqdot'); if (d && requests.length) { d.hidden = false; d.textContent = `${requests.length} waiting`; } } catch {}
 }
 
 // ---------- admin: supplies catalog ----------
 async function renderCatalog(q = '', showOff = false) {
   screen('supplies', 'Supplies');
-  view.innerHTML = `<div class="pad"><div class="row2" style="margin-bottom:12px"><button class="btn sm" id="adds">Add supply</button><button class="btn sm alt" id="imp">Import a list</button></div>
+  view.innerHTML = `<div class="tabs" role="tablist"><button role="tab" aria-selected="true">Catalog</button><a role="tab" class="tablink" href="#/admin/suppliers">Suppliers</a></div><div class="pad"><div class="row2" style="margin-bottom:12px"><button class="btn sm" id="adds">Add supply</button><button class="btn sm alt" id="imp">Import a list</button></div>
     <form class="bar" id="cq" role="search"><input class="in" id="cqi" type="search" placeholder="Search name or reference" aria-label="Search supplies" value="${esc(q)}"><button class="btn sm" type="submit">Search</button></form>
     <label class="check" style="border:0;padding-top:0"><input type="checkbox" id="off" ${showOff ? 'checked' : ''}> Show supplies that are turned off</label>
     <div id="clist"><p class="empty">Loading</p></div></div>`;
@@ -433,7 +463,7 @@ function editSupply(s, done) {
     <label class="f" for="sd">Details</label><textarea class="in" id="sd" maxlength="2000" placeholder="Grade, size, finish, anything the crew should know">${v('description')}</textarea>
     <div class="row2"><div><label class="f" for="sc">Category</label><input class="in" id="sc" maxlength="80" value="${v('category')}" placeholder="Steel"></div>
     <div><label class="f" for="su">Unit</label><input class="in" id="su" maxlength="30" value="${s ? v('unit') : 'each'}" placeholder="bag, bar, m²"></div></div>
-    <div class="row2"><div><label class="f" for="ss">Supplier</label><input class="in" id="ss" maxlength="120" value="${v('supplier')}"></div>
+    <div class="row2"><div><label class="f" for="ss">Supplier</label><input class="in" id="ss" maxlength="120" value="${v('supplier')}" list="ssl" autocomplete="off"><datalist id="ssl"></datalist></div>
     <div><label class="f" for="sp">Price per unit</label><input class="in" id="sp" inputmode="decimal" value="${s && s.price != null ? s.price : ''}" placeholder="12.50"></div></div>
     ${s ? `<label class="check"><input type="checkbox" id="sa" ${s.active ? 'checked' : ''}> Available to order</label>
     <div class="sec">Images</div><div class="imgs" id="simgs">${s.images.map(i => `<figure><img src="${esc(i.url)}" alt=""><button type="button" data-delimg="${i.id}" aria-label="Delete image">×</button></figure>`).join('')}</div>
@@ -446,6 +476,7 @@ function editSupply(s, done) {
       toast(s ? 'Saved' : 'Supply added'); done();
       if (!s) { editSupply(r.supply, done); }
     });
+  api('/api/suppliers').then(({ suppliers }) => { const dl = $('#ssl', sh); if (dl) dl.innerHTML = suppliers.map(x => `<option value="${esc(x.name)}">`).join(''); }).catch(() => {});
   if (!s) return;
   $('#simg', sh).onchange = async e => {
     for (const f of e.target.files) {
@@ -484,23 +515,37 @@ async function renderPeople() {
   view.innerHTML = `<div class="pad"><button class="btn" id="inv" style="margin:0 0 6px">Invite someone</button><div id="plist"><p class="empty">Loading</p></div></div>`;
   $('#inv').onclick = () => inviteSheet([]);
   try {
-    const [{ users }, { invites }, j] = await Promise.all([api('/api/admin/users'), api('/api/admin/invites'), api('/api/jobs')]);
+    const [{ users }, { invites }, j, { requests }] = await Promise.all([api('/api/admin/users'), api('/api/admin/invites'), api('/api/jobs'), api('/api/admin/access-requests')]);
     jobs = j.jobs; const jname = id => jobs.find(x => x.id === id)?.name || '';
     const pend = invites.filter(i => i.status === 'pending');
-    $h('#plist').innerHTML = `${pend.length ? `<div class="sec">Invitations waiting (${pend.length})</div>${pend.map(i => `<div class="card"><div class="row"><b>${esc(i.name || i.email || 'Anyone with the link')}</b><span class="pill pending">${i.role === 'admin' ? 'Admin invite' : 'Invite'}</span></div>
+    $h('#plist').innerHTML = `${requests.length ? `<div class="sec">Asking to join (${requests.length})</div>${requests.map(r => `<div class="card"><div class="row"><b>${esc(r.name)}</b><span class="pill pending">Request</span></div>
+      <div class="muted">${esc([r.email, r.phone, r.company].filter(Boolean).join(' · '))} · ${time(r.created_at)}</div>${r.message ? `<p style="margin:6px 0">${esc(r.message)}</p>` : ''}
+      <div class="row2" style="margin-top:8px"><button class="btn sm" data-reqok="${r.id}">Approve</button><button class="btn sm ghost" data-reqno="${r.id}">Decline</button></div></div>`).join('')}` : ''}${pend.length ? `<div class="sec">Invitations waiting (${pend.length})</div>${pend.map(i => `<div class="card"><div class="row"><b>${esc(i.name || i.email || 'Anyone with the link')}</b><span class="pill pending">${i.role === 'admin' ? 'Admin invite' : 'Invite'}</span></div>
       <div class="muted">${esc(i.email)}${i.email ? ' · ' : ''}expires ${day(i.expires_at)}${i.job_ids.length ? ` · ${esc(i.job_ids.map(jname).filter(Boolean).join(', '))}` : ''}</div>
       <button class="link" data-revoke="${i.id}">Cancel invitation</button></div>`).join('')}` : ''}
       <div class="sec">Everyone (${users.length})</div>
       ${users.map(u => `<div class="card" style="${u.disabled ? 'opacity:.6' : ''}"><div class="row"><b>${esc(u.name)}</b><span>${u.role === 'admin' ? '<span class="pill admin">Admin</span>' : ''}${u.disabled ? ' <span class="pill">Turned off</span>' : ''}</span></div>
         <div class="muted">${esc(u.email)} · last seen ${u.last_seen_at ? time(u.last_seen_at) : 'never'}</div>
-        <div class="muted">${u.job_ids.length ? esc(u.job_ids.map(jname).filter(Boolean).join(', ')) : 'Not on any project'}</div>
+        <div class="muted">${u.supplier_name ? `Works for supplier ${esc(u.supplier_name)}` : u.job_ids.length ? esc(u.job_ids.map(jname).filter(Boolean).join(', ')) : 'Not on any project'}</div>
         <button class="link" data-edit="${u.id}">Projects and access</button></div>`).join('')}`;
     $h('#plist').onclick = async e => {
       const b = e.target.closest('button'); if (!b) return;
       if (b.dataset.revoke) { try { await api(`/api/admin/invites/${b.dataset.revoke}`, { method: 'DELETE' }); toast('Invitation cancelled'); renderPeople(); } catch (er) { toast(er.message); } }
       if (b.dataset.edit) editPerson(users.find(u => u.id === Number(b.dataset.edit)));
+      if (b.dataset.reqno) { try { await api(`/api/admin/access-requests/${b.dataset.reqno}/decline`, { method: 'POST' }); toast('Request declined'); renderPeople(); } catch (er) { toast(er.message); } }
+      if (b.dataset.reqok) approveRequest(requests.find(r => r.id === Number(b.dataset.reqok)));
     };
   } catch (e) { $h('#plist').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+function approveRequest(r) {
+  sheet(`<h2>Approve ${esc(r.name)}</h2><p class="muted">Groundline makes an invitation link for ${esc(r.email)}. Send it to them on the next screen.</p><form class="sf">
+    <div class="sec">Add them to these projects</div><div id="rj">${projectChecks([])}</div>
+    <label class="check"><input type="checkbox" id="radm"> Make them an admin</label>
+    <div class="err" role="alert"></div><button class="btn" type="submit">Approve and make the link</button></form>`,
+    async s => {
+      const out = await api(`/api/admin/access-requests/${r.id}/approve`, { method: 'POST', body: { jobIds: $$('#rj input:checked', s).map(i => Number(i.value)), role: $('#radm', s).checked ? 'admin' : 'member' } });
+      s.close(); shareInvite(out.link, r.name, r.email, r.phone); renderPeople(); return false;
+    });
 }
 function projectChecks(selected) {
   return jobs.length ? jobs.map(j => `<label class="check"><input type="checkbox" value="${j.id}" ${selected.includes(j.id) ? 'checked' : ''}> ${esc(j.name)}</label>`).join('') : '<p class="muted">No projects yet.</p>';
@@ -537,12 +582,13 @@ async function inviteSheet(preselect) {
       return false;
     });
 }
-function shareInvite(link, name, email) {
+function shareInvite(link, name, email, phone) {
   const text = `Hi${name ? ' ' + name : ''}, you're invited to join our projects on Groundline. Create your account here: ${link}`;
+  const wa = String(phone || '').replace(/[^0-9]/g, '');
   const s = sheet(`<h2>Invitation ready</h2><p>Send this link${name ? ` to ${esc(name)}` : ''}. Anyone who opens it can create one account.</p>
     <div class="linkbox">${esc(link)}</div>
     <div class="acts"><button class="btn" type="button" id="cpl">Copy link</button>
-    <a class="btn alt" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">Send on WhatsApp</a>
+    <a class="btn alt" href="https://wa.me/${wa.length >= 8 ? wa : ''}?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">Send on WhatsApp</a>
     <a class="btn ghost" href="mailto:${encodeURIComponent(email || '')}?subject=${encodeURIComponent('Your Groundline invitation')}&body=${encodeURIComponent(text)}">Send by email</a></div>`);
   $('#cpl', s).onclick = () => copy(link);
 }
@@ -695,6 +741,7 @@ async function route() {
   let m;
   if ((m = h.match(/^#\/invite\/([A-Za-z0-9_-]+)$/))) return renderAuth('invite', m[1]);
   if (h === '#/signin' || h === '#/signup') return renderAuth(h.slice(2));
+  for (const r of extraRoutes) if (r.public && (m = h.match(r.re))) return r.render(...m.slice(1));
   if (!me) {
     try { me = (await api('/api/me')).user; localStorage.setItem('gl-me', JSON.stringify(me)); }
     catch (e) {
@@ -707,8 +754,10 @@ async function route() {
   }
   if ((m = h.match(/^#\/project\/(\d+)\/([a-z]+)$/)) && TABS.some(t => t[0] === m[2])) return renderProject(Number(m[1]), m[2]);
   if (h === '#/orders') return renderOrders();
-  for (const r of extraRoutes) if ((!r.admin || isAdmin()) && (m = h.match(r.re))) return r.render(...m.slice(1));
+  for (const r of extraRoutes) if (!r.public && (!r.admin || isAdmin()) && (m = h.match(r.re))) return r.render(...m.slice(1));
+  if (me.supplierId && !isAdmin() && (h === '#/projects' || h === '')) return go('#/messages');
   if (isAdmin()) {
+    if (h === '#/admin') return renderMore();
     if (h === '#/admin/supplies') return renderCatalog();
     if (h === '#/admin/people') return renderPeople();
     if (h === '#/admin/reports') return renderReports();
@@ -721,16 +770,18 @@ const extraRoutes = [];
 // Scripts in public/js/ load after this file and plug into the app through window.GL.
 window.GL = {
   $, $$, $h, esc, toast, api, go, sheet, screen, showNav, brandTop, downloadCsv, copy, time, day, qty, color, initials, devicePosition,
-  me: () => me, isAdmin, cur: () => cur, jobs: async () => (jobs.length ? jobs : (jobs = (await api('/api/jobs')).jobs)),
+  me: () => me, isAdmin, navKind, cur: () => cur, jobs: async () => (jobs.length ? jobs : (jobs = (await api('/api/jobs')).jobs)),
   addRoute(re, render, opts = {}) { extraRoutes.push({ re, render, ...opts }); },
   addNav(item) { ICON[item.key] = item.icon; extraNav.push(item); },
   addTab(key, label, render, at = TABS.length) { TABS.splice(at, 0, [key, label]); extraTabs[key] = render; },
-  hooks: { signout: [], outbox: [], projects: [], messageEl: [] },
+  hooks: { signout: [], outbox: [], projects: [], messageEl: [], projectTop: [], projectInfo: [], login: [] },
+  setBadge, shareInvite, projectChecks: sel => projectChecks(sel), refreshProject: () => refreshProject(),
   setMe(u) { me = { ...me, ...u }; localStorage.setItem('gl-me', JSON.stringify(me)); },
   outboxCount: async () => (await outbox.all()).length,
 };
 
-addEventListener('hashchange', route);
+// A panel left open belongs to the screen it was opened on.
+addEventListener('hashchange', () => { $$('.sheet').forEach(x => x.close && x.close()); route(); });
 // Start once every feature script has registered (they run before DOMContentLoaded).
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', route); else setTimeout(route);
 })();
