@@ -118,3 +118,7 @@ textarea.in{min-height:90px;resize:vertical;font:inherit}
 .acts{display:grid;gap:8px}.acts .btn{margin:0}
 a.btn{display:flex;align-items:center;justify-content:center;text-decoration:none}
 .msg.sys .b{background:none;border:0;padding:0;text-align:center}
+/* ---------- phone app and offline ---------- */
+.offline{background:#3a2216;color:#ffd9c7;font-size:14px;font-weight:600;padding:8px 14px;text-align:center}
+.install{display:grid;grid-template-columns:44px 1fr;gap:12px;align-items:start}.install img{border-radius:10px}
+.steps{padding-left:22px;margin:10px 0}.steps li{margin:8px 0}
