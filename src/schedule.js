@@ -2,6 +2,7 @@
 // and who else is on their projects.
 import { HttpError, json, str, readJson, route, now } from './http.js';
 import { postMessage } from './core.js';
+import { emit } from './events.js';
 
 const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) && !isNaN(Date.parse(d));
 const isTime = (t) => t === '' || /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
@@ -31,7 +32,7 @@ route('GET', '/api/schedule', async (req, env, ctx, { user, url }) => {
       ${admin ? '' : 'AND s.job_id IN (SELECT job_id FROM members WHERE user_id = ?)'} ORDER BY s.work_date, j.name, s.start_time, u.name`)
     .bind(from, to, ...(admin ? [] : [user.id])).all();
   return json({ shifts: results.map(shapeShift) });
-});
+}, { key: true });
 
 route('POST', '/api/schedule', async (req, env, ctx, { user }) => {
   const b = await readJson(req);
@@ -56,7 +57,9 @@ route('POST', '/api/schedule', async (req, env, ctx, { user }) => {
   }
   const { results } = await env.DB.prepare(`${SELECT} WHERE s.job_id = ? AND s.user_id IN (${people.map(() => '?').join(',')}) AND s.work_date IN (${dates.map(() => '?').join(',')})`)
     .bind(jobId, ...people.map((p) => p.id), ...dates).all();
-  return json({ shifts: results.map(shapeShift) }, 201);
+  const shifts = results.map(shapeShift);
+  emit(env, ctx, 'shift.created', { shifts });
+  return json({ shifts }, 201);
 }, { admin: true });
 
 route('PATCH', '/api/schedule/(\\d+)', async (req, env, ctx, { params }) => {

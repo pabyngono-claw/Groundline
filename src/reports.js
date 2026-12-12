@@ -3,6 +3,7 @@
 import { HttpError, json, str, readJson, route, now } from './http.js';
 import { postMessage } from './core.js';
 import { transcribe, askJson, needAi } from './ai.js';
+import { emit } from './events.js';
 
 export const FIELDS = ['weather', 'crew_count', 'crew', 'work_done', 'issues', 'safety', 'deliveries', 'next_steps', 'notes'];
 const TEXT_MAX = 4000;
@@ -33,7 +34,7 @@ route('GET', '/api/jobs/(\\d+)/reports', async (req, env, ctx, { jobId, url, use
   if (isDate(date)) { where.push('r.report_date = ?'); args.push(date); }
   const { results } = await env.DB.prepare(`${SELECT} WHERE ${where.join(' AND ')} ORDER BY r.report_date DESC, r.id DESC LIMIT 200`).bind(...args).all();
   return json({ reports: results.map(shapeReport) });
-}, { member: true });
+}, { member: true, key: true });
 
 route('GET', '/api/jobs/(\\d+)/reports/(\\d{4}-\\d{2}-\\d{2})/mine', async (req, env, ctx, { jobId, user, params }) => {
   const r = await env.DB.prepare(`${SELECT} WHERE r.job_id = ? AND r.user_id = ? AND r.report_date = ?`).bind(jobId, user.id, params[1]).first();
@@ -62,6 +63,7 @@ route('PUT', '/api/jobs/(\\d+)/reports/(\\d{4}-\\d{2}-\\d{2})/mine', async (req,
   if (status === 'submitted' && before?.status !== 'submitted') {
     const day = new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
     await postMessage(env, ctx, jobId, user.id, 'system', `${user.name} submitted the daily report for ${day}.`);
+    emit(env, ctx, 'report.submitted', r);
   }
   return json({ report: r });
 }, { member: true });

@@ -361,6 +361,46 @@ test('translation: people pick a language, messages are translated once and cach
   await B('/api/me', { method: 'PATCH', body: { language: '', autoTranslate: false } });
 });
 
+test('integrations: read-only API keys, webhooks and CSV exports', async () => {
+  assert.equal((await B('/api/admin/api-keys', { method: 'POST', body: { name: 'X' } })).status, 403);
+  const k = await A('/api/admin/api-keys', { method: 'POST', body: { name: 'QuickBooks' } });
+  assert.equal(k.status, 201); const key = k.data.key.secret; assert.match(key, /^gl_/);
+  const withKey = (p, opts = {}) => fetch(base + p, { ...opts, headers: { Authorization: `Bearer ${key}`, ...(opts.headers || {}) } });
+  const jobsRes = await withKey('/api/jobs'); assert.equal(jobsRes.status, 200); assert.equal((await jobsRes.json()).jobs.length, 2);
+  assert.equal((await withKey(`/api/jobs/${job.id}/messages`)).status, 200);
+  assert.equal((await withKey(`/api/jobs/${job.id}/reports`)).status, 200);
+  assert.equal((await withKey('/api/schedule?from=2027-01-04&to=2027-01-10')).status, 200);
+  assert.equal((await withKey('/api/orders')).status, 200);
+  assert.equal((await withKey('/api/admin/users')).status, 403, 'keys only open routes meant for other apps');
+  assert.equal((await withKey(`/api/jobs/${job.id}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"body":"x"}' })).status, 403, 'keys cannot write');
+  assert.equal((await fetch(`${base}/api/jobs`, { headers: { Authorization: 'Bearer gl_notarealkeynotarealkey00' } })).status, 401);
+  const tsv = await withKey('/api/export/timesheet.csv?from=2027-01-01&to=2027-01-31');
+  assert.equal(tsv.status, 200); assert.match(tsv.headers.get('content-type'), /text\/csv/);
+  const lines = (await tsv.text()).replace(/^\uFEFF/, '').trim().split('\r\n');
+  assert.equal(lines[0], 'Date,Person,Email,Project,Start,End,Planned hours,Note');
+  assert.ok(lines.some((l) => /Marco/.test(l) && /8\.00/.test(l)), 'planned hours are worked out from start and end');
+  const repCsv = new TextDecoder().decode((await A('/api/export/reports.csv')).bytes);
+  assert.match(repCsv, /Added later/);
+  assert.equal((await B('/api/export/reports.csv')).status, 403);
+  const ord = new TextDecoder().decode((await A('/api/export/orders.csv')).bytes);
+  assert.match(ord, /RB-04/); assert.match(ord, /,13\.00,40,520\.00/, 'line totals use the supply price');
+  assert.match(new TextDecoder().decode((await A('/api/export/photos.csv')).bytes), /East edge/);
+  const keys = (await A('/api/admin/api-keys')).data.keys;
+  assert.equal(keys.length, 1); assert.equal(keys[0].secret, undefined, 'a key is shown only once');
+  await A(`/api/admin/api-keys/${keys[0].id}`, { method: 'DELETE' });
+  assert.equal((await withKey('/api/jobs')).status, 401, 'a deleted key stops working');
+
+  assert.equal((await A('/api/admin/webhooks', { method: 'POST', body: { url: 'http://insecure.test/hook' } })).status, 400);
+  assert.equal((await A('/api/admin/webhooks', { method: 'POST', body: { url: 'https://hooks.example.test/x', events: ['nope'] } })).status, 400);
+  const h = await A('/api/admin/webhooks', { method: 'POST', body: { url: 'https://hooks.example.test/x', events: ['report.submitted', 'order.created'] } });
+  assert.equal(h.status, 201); assert.deepEqual(h.data.webhook.events, ['report.submitted', 'order.created']); assert.match(h.data.webhook.secret, /^whsec_/);
+  const t = await A(`/api/admin/webhooks/${h.data.webhook.id}/test`, { method: 'POST' });
+  assert.equal(t.status, 200); assert.ok(t.data.error, 'an unreachable address is reported, not thrown');
+  assert.ok((await A('/api/admin/webhooks')).data.webhooks[0].lastError);
+  assert.equal((await A(`/api/admin/webhooks/${h.data.webhook.id}`, { method: 'PATCH', body: { active: false } })).data.webhook.active, false);
+  assert.equal((await A(`/api/admin/webhooks/${h.data.webhook.id}`, { method: 'DELETE' })).status, 200);
+});
+
 test('sign-in is rate limited after repeated failures', async () => {
   const D = client(); let last;
   for (let i = 0; i < 11; i++) last = await D('/api/auth/login', { method: 'POST', body: { email: 'marco@site.test', password: 'nope-nope' } });

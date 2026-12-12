@@ -12,6 +12,7 @@ import './map.js';
 import './reports.js';
 import './schedule.js';
 import './translate.js';
+import { keyUser } from './integrations.js';
 export { JobRoom } from './room.js';
 
 const COOKIE = 'gl_session';
@@ -97,7 +98,7 @@ route('GET', '/api/jobs', async (req, env, ctx, { user }) => {
     LEFT JOIN messages lm ON lm.id = (SELECT MAX(id) FROM messages WHERE job_id = j.id)
     ORDER BY COALESCE(lm.created_at, j.created_at) DESC`).bind(...(admin ? [] : [user.id])).all();
   return json({ jobs: results });
-});
+}, { key: true });
 
 route('POST', '/api/jobs', async (req, env, ctx, { user }) => {
   const b = await readJson(req);
@@ -115,7 +116,7 @@ route('GET', '/api/jobs/(\\d+)', async (req, env, ctx, { jobId, role }) => {
   const { results } = await env.DB.prepare(`SELECT u.id, u.name, u.email, u.role AS account_role, m.role
     FROM members m JOIN users u ON u.id = m.user_id WHERE m.job_id = ? AND u.disabled = 0 ORDER BY u.name`).bind(jobId).all();
   return json({ job, members: results, role });
-}, { member: true });
+}, { member: true, key: true });
 
 // ---------- messages ----------
 route('GET', '/api/jobs/(\\d+)/messages', async (req, env, ctx, { jobId, url }) => {
@@ -128,7 +129,7 @@ route('GET', '/api/jobs/(\\d+)/messages', async (req, env, ctx, { jobId, url }) 
   const before = Number(url.searchParams.get('before')) || Number.MAX_SAFE_INTEGER;
   const { results } = await env.DB.prepare(`${MSG_SELECT} WHERE m.job_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?`).bind(jobId, before, limit).all();
   return json({ messages: results.reverse().map(shapeMessage) });
-}, { member: true });
+}, { member: true, key: true });
 
 route('POST', '/api/jobs/(\\d+)/messages', async (req, env, ctx, { user, jobId }) => {
   const b = await readJson(req);
@@ -171,13 +172,13 @@ route('GET', '/api/jobs/(\\d+)/photos', async (req, env, ctx, { jobId }) => {
       (SELECT body FROM messages WHERE photo_id = p.id LIMIT 1) AS caption
     FROM photos p JOIN users u ON u.id = p.user_id WHERE p.job_id = ? ORDER BY p.id DESC`).bind(jobId).all();
   return json({ photos: results.map((p) => ({ ...p, url: `/api/photos/${p.id}` })) });
-}, { member: true });
+}, { member: true, key: true });
 
 route('GET', '/api/photos/(\\d+)', async (req, env, ctx, { user, params }) => {
   const p = await env.DB.prepare('SELECT job_id, r2_key, mime FROM photos WHERE id = ?').bind(Number(params[0])).first();
   if (!p || !(await roleIn(env, p.job_id, user))) throw new HttpError(404, 'Photo not found.');
   return serveObject(env, p.r2_key, p.mime);
-});
+}, { key: true });
 
 route('GET', '/api/jobs/(\\d+)/live', async (req, env, ctx, { user, jobId }) => {
   if (req.headers.get('Upgrade') !== 'websocket') throw new HttpError(426, 'Expected a WebSocket.');
@@ -198,7 +199,13 @@ export default {
       if (!r) throw new HttpError(404, 'Not found.');
       const params = url.pathname.match(r.re).slice(1);
       const c = { url, params };
-      if (!r.public) {
+      const bearer = (req.headers.get('Authorization') || '').match(/^Bearer\s+(\S+)$/i);
+      if (bearer && !r.public) {
+        // Other software reads Groundline with an API key. Keys are read-only and only work on routes marked key.
+        if (!r.key || req.method !== 'GET') throw new HttpError(403, 'API keys can only read. This request needs a signed-in person.');
+        c.user = await keyUser(env, ctx, bearer[1]);
+        if (!c.user) throw new HttpError(401, 'That API key is not valid. Create a new one under Reports > Exports and connections.');
+      } else if (!r.public) {
         c.user = await currentUser(req, env, ctx);
         if (!c.user) throw new HttpError(401, 'Please sign in.');
         if (r.admin && c.user.role !== 'admin') throw new HttpError(403, 'Only an admin can do this.');

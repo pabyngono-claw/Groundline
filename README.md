@@ -11,6 +11,7 @@ It runs on Cloudflare:
 | Photos | R2 |
 | Live chat | One Durable Object per project, holding the project's WebSockets |
 | Search by photo | Workers AI (vision model describes the photo) |
+| Voice reports, AI drafting, translation | Workers AI (Whisper large v3 turbo, Llama 3.3 70B) |
 
 ## What works
 
@@ -34,6 +35,27 @@ It runs on Cloudflare:
 - A service worker keeps the app and the last-loaded projects, chats and photos on the phone, so it opens with no signal.
 - Messages and photos are saved on the phone first, then sent. With no signal they wait (marked "Waiting for signal") and go out automatically when the phone is back online. Each carries a `clientId`, so a retried send is stored once.
 
+**Daily reports, voice and AI**
+- Each person files one daily report per project per day: weather, crew, work done, problems, safety, deliveries, tomorrow's plan, notes.
+- Speak it: the phone records, Workers AI Whisper (`@cf/openai/whisper-large-v3-turbo`) turns speech into text, and Llama 3.3 sorts the words into the report's sections without inventing anything. Where recording isn't possible, the browser's own dictation is used.
+- AI drafting: one tap drafts the day's report from that day's chat, photo captions and supply orders.
+- Weather fills from the phone's location (Open-Meteo). Drafts are private; submitting posts a note in the chat. Reports can be shared, printed or saved as PDF, and are saved on the phone when there is no signal.
+
+**Photo map**
+- Each project has a Photo map tab, and "Map of all site photos" shows every project together, filtered by project and date.
+
+**Crew schedule**
+- Admins plan people on projects by day (several people and days at once, with times and a note), see who isn't planned or is double-booked, copy last week, and send the week by WhatsApp. Planning someone on a project adds them to it.
+- Everyone else gets "My week": their projects, times, address and who they work with.
+
+**Translation**
+- Each person picks their language in Settings. Chat messages translate with a tap, or automatically; daily reports translate too. Llama 3.3 translates, keeping trade terms, numbers and references; each message is translated once per language and cached.
+
+**Connections to other software (admins, under Reports > Exports and connections)**
+- CSV downloads for a date range: daily reports, a timesheet from the schedule with planned hours, site photos with locations and links, and supply orders with prices and line totals.
+- Webhooks: Groundline posts an event to any https address (Zapier, Make, n8n...) when a message, photo, daily report, order, decision or schedule change happens, signed with HMAC-SHA256 (`X-Groundline-Signature`).
+- Read-only API keys (`Authorization: Bearer gl_...`) for projects, chat, photos, reports, schedule, orders and the CSV exports. The full list is on that screen.
+
 **Reports (admins)**
 - Totals, plus tables of people, projects, supplies and orders by month, each downloadable as CSV.
 
@@ -46,7 +68,7 @@ npm install
 echo "JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" > .dev.vars
 npm run db:migrate:local
 npm run dev                # http://localhost:8787
-npm test                   # starts a local Worker and runs the API tests (search by photo is off locally)
+npm test                   # starts a local Worker and runs the API tests (Workers AI is replaced by canned answers locally)
 ```
 
 ## Deploy
@@ -64,6 +86,9 @@ On the first run the workflow creates the `groundline` D1 database, the `groundl
 - `src/admin.js`: invitations, people, project members, reports.
 - `src/supplies.js`: supplies catalog, CSV import, search by text and photo.
 - `src/orders.js`: orders and approvals.
+- `src/reports.js`: daily reports, voice to text, AI sorting and drafting. `src/ai.js`: Workers AI helpers.
+- `src/map.js`: photos of all projects for the map. `src/schedule.js`: crew schedule. `src/translate.js`: languages and translation.
+- `src/integrations.js`: API keys, webhooks, CSV exports. `src/events.js`: webhook delivery.
 - `src/core.js`, `src/http.js`: shared helpers.
 - `src/auth.js`: password hashing and session tokens (Web Crypto).
 - `src/room.js`: the `JobRoom` Durable Object for live updates.
@@ -73,6 +98,6 @@ On the first run the workflow creates the `groundline` D1 database, the `groundl
 
 ## Not built yet
 
-Email sending from the app (invites open your own email app for now), tasks, plans with pins, push notifications, translation, voice reports, the WhatsApp and SMS bridge, budgets, integrations, billing and native apps.
+Email sending from the app (invites open your own email app for now), tasks, plans with pins, push notifications, the WhatsApp and SMS bridge, budgets, ready-made connectors for specific software (other than through webhooks and the API), billing and App Store / Google Play apps (the web app installs to the home screen instead).
 
 Map tiles come from OpenStreetMap, which is fine for testing. Switch to a paid tile provider (MapTiler or Mapbox) before real use.

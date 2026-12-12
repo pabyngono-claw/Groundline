@@ -14,4 +14,4 @@ route('GET', '/api/photos/map', async (req, env, ctx, { user, url }) => {
     FROM photos p JOIN jobs j ON j.id = p.job_id JOIN users u ON u.id = p.user_id
     WHERE ${where.join(' AND ')} ORDER BY p.id DESC LIMIT 2000`).bind(...args).all();
   return json({ photos: results.map((p) => ({ ...p, url: `/api/photos/${p.id}` })) });
-});
+}, { key: true });

@@ -1,4 +1,5 @@
 import { HttpError } from './http.js';
+import { emit } from './events.js';
 // Shared data helpers: who can open a project, and posting chat messages that reach everyone live.
 export async function roleIn(env, jobId, user) {
   if (user.role === 'admin') {
@@ -41,6 +42,7 @@ export async function postMessage(env, ctx, jobId, userId, kind, body, photoId =
     .bind(jobId, userId, kind, body, photoId, clientId).first();
   const m = shapeMessage(await env.DB.prepare(`${MSG_SELECT} WHERE m.id = ?`).bind(row.id).first());
   ctx.waitUntil(room(env, jobId).fetch('https://room/broadcast', { method: 'POST', body: JSON.stringify({ type: 'message', message: m }) }));
+  if (kind !== 'system') emit(env, ctx, kind === 'photo' ? 'photo.created' : 'message.created', m);
   return m;
 }
 

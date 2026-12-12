@@ -1,6 +1,7 @@
 // Supply orders: project members order, admins approve or reject. Each step is posted in the project chat.
 import { HttpError, json, str, readJson, route, now } from './http.js';
 import { postMessage } from './core.js';
+import { emit } from './events.js';
 
 const ORDER_SELECT = `SELECT o.id, o.job_id, j.name AS job_name, o.user_id, u.name AS user_name, o.status, o.note, o.needed_by,
     o.decided_at, o.decision_note, d.name AS decided_by_name, o.created_at,
@@ -37,13 +38,14 @@ route('POST', '/api/jobs/(\\d+)/orders', async (req, env, ctx, { user, jobId }) 
   await env.DB.batch(ids.map((sid) => env.DB.prepare('INSERT INTO order_items (order_id, supply_id, quantity) VALUES (?, ?, ?)').bind(o.id, sid, clean.get(sid))));
   const order = await getOrder(env, o.id);
   await postMessage(env, ctx, jobId, user.id, 'system', `${user.name} ordered ${summary(order)} (order ${order.id}). Waiting for admin approval.`);
+  emit(env, ctx, 'order.created', order);
   return json({ order }, 201);
 }, { member: true });
 
 route('GET', '/api/jobs/(\\d+)/orders', async (req, env, ctx, { jobId }) => {
   const { results } = await env.DB.prepare(`${ORDER_SELECT} WHERE o.job_id = ? ORDER BY o.id DESC LIMIT 200`).bind(jobId).all();
   return json({ orders: results.map(shape) });
-}, { member: true });
+}, { member: true, key: true });
 
 route('GET', '/api/orders', async (req, env, ctx, { user, url }) => {
   const status = url.searchParams.get('status');
@@ -53,7 +55,7 @@ route('GET', '/api/orders', async (req, env, ctx, { user, url }) => {
   const { results } = await env.DB.prepare(`${ORDER_SELECT} ${conds.length ? 'WHERE ' + conds.join(' AND ') : ''}
     ORDER BY (o.status = 'pending') DESC, o.id DESC LIMIT 300`).bind(...binds).all();
   return json({ orders: results.map(shape) });
-});
+}, { key: true });
 
 route('POST', '/api/orders/(\\d+)/decision', async (req, env, ctx, { user, params }) => {
   const id = Number(params[0]);
@@ -68,6 +70,7 @@ route('POST', '/api/orders/(\\d+)/decision', async (req, env, ctx, { user, param
   const order = await getOrder(env, id);
   await postMessage(env, ctx, order.job.id, user.id, 'system',
     `${user.name} ${status} order ${id} (${summary(order)})${note ? `: ${note}` : '.'}`);
+  emit(env, ctx, 'order.decided', order);
   return json({ order });
 }, { admin: true });
 
