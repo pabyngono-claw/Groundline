@@ -8,6 +8,7 @@ import { roleIn, room, MSG_SELECT, shapeMessage, postMessage, serveObject, clien
 import { signupWithInvite } from './admin.js';
 import './supplies.js';
 import './orders.js';
+import './map.js';
 export { JobRoom } from './room.js';
 
 const COOKIE = 'gl_session';

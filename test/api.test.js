@@ -174,6 +174,15 @@ test('a message or photo retried from the offline queue is stored once', async (
   assert.equal(all.filter((m) => m.body === 'Sent with no signal').length, 1);
 });
 
+test('the photo map shows located photos from the projects a person can open', async () => {
+  const b = (await B('/api/photos/map')).data.photos;
+  assert.equal(b.length, 2, 'the EXIF photo and the phone-located one'); assert.ok(b.every((p) => p.job_name === 'Riverside Medical' && p.lat != null));
+  assert.equal((await C('/api/photos/map')).data.photos.length, 0);
+  assert.equal((await A(`/api/photos/map?jobId=${job.id}&days=1`)).data.photos.length, 2);
+  assert.equal((await A('/api/photos/map?jobId=99999')).data.photos.length, 0);
+  assert.equal((await fetch(`${base}/api/photos/map`)).status, 401);
+});
+
 let rebar, cement;
 test('admin manages the supplies catalog, with images and a CSV import', async () => {
   assert.equal((await B('/api/admin/supplies', { method: 'POST', body: { name: 'X', reference: 'X1' } })).status, 403);
