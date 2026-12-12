@@ -3,7 +3,7 @@
 'use strict';
 const { $, $$, $h, esc, api, screen, go, time } = window.GL;
 
-GL.addNav({ key: 'map', label: 'Map', href: '#/map', icon: '<path d="M15 5.1 9 3 3 5v16l6-2.1 6 2.1 6-2V3zM14 18.6l-4-1.4V5.4l4 1.4z"/>' });
+GL.addNav({ key: 'map', label: 'Maps', href: '#/map', icon: '<path d="M15 5.1 9 3 3 5v16l6-2.1 6 2.1 6-2V3zM14 18.6l-4-1.4V5.4l4 1.4z"/>' });
 
 const LAYERS = [['projects', 'Projects'], ['photos', 'Photos'], ['activity', 'Check-ins and reports'], ['suppliers', 'Suppliers']];
 const pin = (cls, text) => L.divIcon({ className: '', html: `<div class="mpin ${cls}"><span>${text}</span></div>`, iconSize: [30, 30], iconAnchor: [15, 30], popupAnchor: [0, -28] });

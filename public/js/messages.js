@@ -3,7 +3,7 @@
 'use strict';
 const { $, $h, esc, api, toast, sheet, screen, go, time, color, initials } = window.GL;
 
-GL.addNav({ key: 'messages', label: 'Messages', href: '#/messages', icon: '<path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2zm2 5v2h12V9zm0 4v2h8v-2z"/>' });
+GL.addNav({ key: 'messages', label: 'Chat', href: '#/messages', icon: '<path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2zm2 5v2h12V9zm0 4v2h8v-2z"/>' });
 
 // Unread count on the Messages icon.
 async function refreshUnread() { if (!GL.me() || document.visibilityState !== 'visible') return; try { GL.setBadge('messages', (await api('/api/conversations/unread')).unread); } catch { /* offline */ } }
@@ -20,7 +20,7 @@ const tag = (o) => (o.supplier ? `<span class="pill">${esc(o.supplier.name)}</sp
 
 async function renderList() {
   const sup = GL.navKind() === 'supplier';
-  screen('messages', 'Messages', `${sup ? '<button class="chip" id="dmset">Settings</button>' : ''}<button class="chip" id="newdm">New message</button>`);
+  screen('messages', 'Chat', `${sup ? '<button class="chip" id="dmset">Settings</button>' : ''}<button class="chip" id="newdm">New message</button>`);
   $('#newdm').onclick = pickContact;
   if (sup) $('#dmset').onclick = () => GL.settings();
   const view = $('#view');
@@ -64,7 +64,7 @@ function bubble(m) {
 async function renderConversation(id) {
   id = Number(id);
   let c;
-  screen(null, 'Messages');
+  screen(null, 'Chat');
   try { c = (await api(`/api/conversations/${id}`)).conversation; } catch (e) { toast(e.message); go('#/messages'); return; }
   const o = c.other;
   $('#top').innerHTML = `<a class="ib" href="#/messages" aria-label="Back to messages" style="display:grid;place-items:center;text-decoration:none">&#8592;</a><h1>${esc(o.name)}<span class="sub">${o.supplier ? esc(o.supplier.name) : 'Direct message'}</span></h1>${o.supplier && o.supplier.phone ? `<a class="chip" href="tel:${esc(o.supplier.phone)}" style="text-decoration:none">Call</a>` : ''}`;
