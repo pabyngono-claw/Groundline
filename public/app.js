@@ -49,6 +49,7 @@ function openLive(jobId, attempt = 0) {
       addMessage(d.message, true);
       if (map && d.message.photo && d.message.photo.lat != null) addMarker(d.message.photo, d.message.body, d.message.user.name, true);
       if (d.message.kind === 'system' && /order \d+/.test(d.message.body) && cur.tab === 'orders') renderOrdersTab();
+      if (d.message.kind === 'system' && /task "/.test(d.message.body) && cur.tab === 'tasks' && extraTabs.tasks) extraTabs.tasks(cur);
     }
     if (d.type === 'typing') { const el = $('#typing'); if (!el) return; el.textContent = `${d.name} is typing`; clearTimeout(typingTimer); typingTimer = setTimeout(() => { el.textContent = ''; }, 3000); }
   };
@@ -431,7 +432,7 @@ async function renderOrders(filter = isAdmin() ? 'pending' : '', f2 = {}) {
 async function renderMore() {
   screen('more', 'More');
   const items = [['#/admin/supplies', 'Supplies and suppliers', 'Catalog, suppliers with their location and contacts'], ['#/admin/people', 'People', 'Invitations, requests to join, projects and access'],
-    ['#/admin/reports', 'Reports', 'Totals, people, projects, supplies, orders'], ['#/admin/integrations', 'Exports and connections', 'Excel files, Zapier, Make, API keys']];
+    ['#/admin/reports', 'Reports', 'Totals, people, projects, supplies, orders and tasks'], ['#/admin/integrations', 'Exports and connections', 'Excel files, Zapier, Make, API keys']];
   view.innerHTML = `<div class="pad">${items.map(([h, t, d]) => `<a class="card morelink" href="${h}"><div><b>${t}</b>${h === '#/admin/people' ? '<span class="dot inline" id="reqdot" hidden></span>' : ''}<div class="muted">${d}</div></div><span class="muted">›</span></a>`).join('')}</div>`;
   try { const { requests } = await api('/api/admin/access-requests'); const d = $('#reqdot'); if (d && requests.length) { d.hidden = false; d.textContent = `${requests.length} waiting`; } } catch {}
 }
@@ -440,6 +441,7 @@ async function renderMore() {
 async function renderCatalog(q = '', showOff = false) {
   screen('supplies', 'Supplies');
   view.innerHTML = `<div class="tabs" role="tablist"><button role="tab" aria-selected="true">Catalog</button><a role="tab" class="tablink" href="#/admin/suppliers">Suppliers</a></div><div class="pad"><div class="row2" style="margin-bottom:12px"><button class="btn sm" id="adds">Add supply</button><button class="btn sm alt" id="imp">Import a list</button></div>
+    <button class="btn ghost sm" id="tpl" style="margin:0 0 12px">Download the catalog template</button>
     <form class="bar" id="cq" role="search"><input class="in" id="cqi" type="search" placeholder="Search name or reference" aria-label="Search supplies" value="${esc(q)}"><button class="btn sm" type="submit">Search</button></form>
     <label class="check" style="border:0;padding-top:0"><input type="checkbox" id="off" ${showOff ? 'checked' : ''}> Show supplies that are turned off</label>
     <div id="clist"><p class="empty">Loading</p></div></div>`;
@@ -447,6 +449,7 @@ async function renderCatalog(q = '', showOff = false) {
   $('#off').onchange = () => renderCatalog($('#cqi').value.trim(), $('#off').checked);
   $('#adds').onclick = () => editSupply(null, () => renderCatalog(q, showOff));
   $('#imp').onclick = () => importSheet(() => renderCatalog(q, showOff));
+  $('#tpl').onclick = () => catalogTemplate();
   try {
     const { supplies } = await api(`/api/admin/supplies?q=${encodeURIComponent(q)}${showOff ? '&all=1' : ''}`);
     const box = $('#clist'); if (!box) return;
@@ -492,6 +495,9 @@ function editSupply(s, done) {
     try { await api(`/api/admin/supply-images/${b.dataset.delimg}`, { method: 'DELETE' }); b.closest('figure').remove(); s.images = s.images.filter(i => i.id !== Number(b.dataset.delimg)); done(); } catch (er) { toast(er.message); }
   };
 }
+function catalogTemplate() {
+  downloadCsv('groundline-supplies-template.csv', [['name', 'reference', 'description', 'category', 'unit', 'supplier', 'price'], ['Rebar #4, 20 ft', 'RB-04', 'Grade 60 deformed bar', 'Steel', 'bar', 'Acme Steel', '12.50'], ['Portland cement, 94 lb', 'CEM-94', 'Type I/II', 'Concrete', 'bag', 'Valley Supply', '14.20']]);
+}
 function importSheet(done) {
   const sh = sheet(`<h2>Import a list of supplies</h2>
     <p>Save your spreadsheet as CSV. It needs a header row with at least <b>name</b> and <b>reference</b>. It can also have <b>description</b>, <b>category</b>, <b>unit</b>, <b>supplier</b> and <b>price</b>.</p>
@@ -506,7 +512,7 @@ function importSheet(done) {
       $('#impres', sh2).innerHTML = `<div class="card"><b>${r.created} added, ${r.updated} updated</b>${r.errors.length ? `<p class="err" style="margin:6px 0 0">${r.errors.length} row${r.errors.length > 1 ? 's' : ''} skipped:</p><ul class="items">${r.errors.slice(0, 30).map(e => `<li><span>Row ${e.row}</span><span>${esc(e.error)}</span></li>`).join('')}</ul>` : ''}</div>`;
       done(); return false;
     });
-  $('#tpl', sh).onclick = () => downloadCsv('groundline-supplies-template.csv', [['name', 'reference', 'description', 'category', 'unit', 'supplier', 'price'], ['Rebar #4, 20 ft', 'RB-04', 'Grade 60 deformed bar', 'Steel', 'bar', 'Acme Steel', '12.50'], ['Portland cement, 94 lb', 'CEM-94', 'Type I/II', 'Concrete', 'bag', 'Valley Supply', '14.20']]);
+  $('#tpl', sh).onclick = () => catalogTemplate();
 }
 
 // ---------- admin: people and invitations ----------
@@ -527,6 +533,10 @@ async function renderPeople() {
       ${users.map(u => `<div class="card" style="${u.disabled ? 'opacity:.6' : ''}"><div class="row"><b>${esc(u.name)}</b><span>${u.role === 'admin' ? '<span class="pill admin">Admin</span>' : ''}${u.disabled ? ' <span class="pill">Turned off</span>' : ''}</span></div>
         <div class="muted">${esc(u.email)} · last seen ${u.last_seen_at ? time(u.last_seen_at) : 'never'}</div>
         <div class="muted">${u.supplier_name ? `Works for supplier ${esc(u.supplier_name)}` : u.job_ids.length ? esc(u.job_ids.map(jname).filter(Boolean).join(', ')) : 'Not on any project'}</div>
+        ${u.id === me.id || u.supplier_name ? '' : `<div class="row" style="margin-top:8px"><label class="f" style="margin:0" for="role-${u.id}">Role</label>
+          <select class="in" id="role-${u.id}" data-role="${u.id}" ${u.disabled ? 'disabled' : ''} style="max-width:170px;min-height:42px">
+            <option value="member" ${u.role === 'member' ? 'selected' : ''}>Member</option>
+            <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option></select></div>`}
         <button class="link" data-edit="${u.id}">Projects and access</button></div>`).join('')}`;
     $h('#plist').onclick = async e => {
       const b = e.target.closest('button'); if (!b) return;
@@ -534,6 +544,12 @@ async function renderPeople() {
       if (b.dataset.edit) editPerson(users.find(u => u.id === Number(b.dataset.edit)));
       if (b.dataset.reqno) { try { await api(`/api/admin/access-requests/${b.dataset.reqno}/decline`, { method: 'POST' }); toast('Request declined'); renderPeople(); } catch (er) { toast(er.message); } }
       if (b.dataset.reqok) approveRequest(requests.find(r => r.id === Number(b.dataset.reqok)));
+    };
+    $h('#plist').onchange = async e => {
+      const s = e.target.closest('[data-role]'); if (!s) return;
+      try { await api(`/api/admin/users/${s.dataset.role}`, { method: 'PATCH', body: { role: s.value } });
+        toast(s.value === 'admin' ? 'This person is now an admin' : 'This person is now a member'); renderPeople(); }
+      catch (er) { toast(er.message); renderPeople(); }
     };
   } catch (e) { $h('#plist').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
@@ -555,14 +571,20 @@ function editPerson(u) {
   sheet(`<h2>${esc(u.name)}</h2><p class="muted">${esc(u.email)}</p><form class="sf">
     <div class="sec">Projects</div><div id="pj">${projectChecks(u.job_ids)}</div>
     <div class="sec">Access</div>
-    <label class="check"><input type="checkbox" id="padm" ${u.role === 'admin' ? 'checked' : ''} ${self ? 'disabled' : ''}> Admin (manages people, supplies, orders and reports)</label>
+    <label class="f" for="prole">Role</label>
+    <select class="in" id="prole" ${self || u.supplier_name ? 'disabled' : ''}>
+      <option value="member" ${u.role !== 'admin' ? 'selected' : ''}>Member — sees their projects, orders and messages</option>
+      <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin — manages people, supplies, orders and reports</option>
+    </select>
+    ${self ? '<p class="muted" style="margin:6px 0 0">You can\u2019t change your own role.</p>' : ''}
     <label class="check"><input type="checkbox" id="poff" ${u.disabled ? 'checked' : ''} ${self ? 'disabled' : ''}> Turn this account off</label>
     <div class="err" role="alert"></div><button class="btn" type="submit">Save</button></form>`,
     async s => {
       const want = $$('#pj input:checked', s).map(i => Number(i.value));
       for (const id of want.filter(id => !u.job_ids.includes(id))) await api(`/api/jobs/${id}/members`, { method: 'POST', body: { userId: u.id } });
       for (const id of u.job_ids.filter(id => !want.includes(id))) await api(`/api/jobs/${id}/members/${u.id}`, { method: 'DELETE' });
-      if (!self) await api(`/api/admin/users/${u.id}`, { method: 'PATCH', body: { role: $('#padm', s).checked ? 'admin' : 'member', disabled: $('#poff', s).checked } });
+      if (!self && !u.supplier_name) await api(`/api/admin/users/${u.id}`, { method: 'PATCH', body: { role: $('#prole', s).value, disabled: $('#poff', s).checked } });
+      else if (!self && $('#poff', s).checked !== !!u.disabled) await api(`/api/admin/users/${u.id}`, { method: 'PATCH', body: { disabled: $('#poff', s).checked } });
       toast('Saved'); renderPeople();
     });
 }
@@ -601,12 +623,15 @@ async function renderReports() {
   if (location.hash !== '#/admin/reports') return;
   const t = r.totals;
   const tiles = [['People', t.users_active, `${t.admins} admin${t.admins === 1 ? '' : 's'}${t.users_disabled ? `, ${t.users_disabled} turned off` : ''}`], ['Invites waiting', t.invites_pending, ''], ['Projects', t.projects, ''], ['Supplies', t.supplies, 'available'],
-    ['Orders', t.orders, `${t.orders_approved} approved, ${t.orders_rejected} rejected`], ['Waiting for approval', t.orders_pending, ''], ['Messages', t.messages, ''], ['Site photos', t.photos, '']];
+    ['Orders', t.orders, `${t.orders_approved} approved, ${t.orders_rejected} rejected`], ['Waiting for approval', t.orders_pending, ''], ['Messages', t.messages, ''], ['Site photos', t.photos, ''],
+    ['Tasks', t.tasks, `${t.tasks_done} done${t.tasks_overdue ? `, ${t.tasks_overdue} late` : ''}`]];
   const tables = {
     users: { title: 'People', cols: [['Name', 'name'], ['Email', 'email'], ['Role', 'role'], ['Status', u => u.disabled ? 'Turned off' : 'Active'], ['Projects', 'projects', 1], ['Messages', 'messages', 1], ['Photos', 'photos', 1], ['Orders', 'orders', 1], ['Joined', u => day(u.created_at)], ['Last seen', u => u.last_seen_at ? day(u.last_seen_at) : 'Never']] },
     projects: { title: 'Projects', cols: [['Project', 'name'], ['Address', 'address'], ['People', 'members', 1], ['Messages', 'messages', 1], ['Photos', 'photos', 1], ['Orders', 'orders', 1], ['Waiting', 'orders_pending', 1], ['Last activity', p => p.last_activity ? day(p.last_activity) : '']] },
     supplies: { title: 'Supplies', cols: [['Supply', 'name'], ['Reference', 'reference'], ['Category', 'category'], ['Unit', 'unit'], ['Orders', 'orders', 1], ['Qty ordered', s => qty(s.qty_ordered), 1], ['Qty approved', s => qty(s.qty_approved), 1], ['Images', 'images', 1], ['Status', s => s.active ? 'Available' : 'Turned off']] },
     months: { title: 'Orders by month', cols: [['Month', m => new Date(m.month + '-15').toLocaleDateString([], { month: 'long', year: 'numeric' })], ['Orders', 'orders', 1], ['Approved', 'approved', 1], ['Rejected', 'rejected', 1], ['Waiting', 'pending', 1]] },
+    tasks_by_project: { title: 'Tasks by project', cols: [['Project', 'name'], ['Total', 'total', 1], ['To do', 'todo', 1], ['In progress', 'in_progress', 1], ['Done', 'done', 1], ['Late', p => p.overdue ? `${p.overdue} late` : '0', 1]] },
+    tasks_people: { title: 'Tasks by person', cols: [['Person', 'name'], ['Assigned', 'assigned', 1], ['In progress', 'in_progress', 1], ['Done', 'done', 1], ['Late', p => p.overdue ? `${p.overdue} late` : '0', 1], ['Next due', p => p.next_due ? day(p.next_due) : '']] },
   };
   const val = (row, c) => typeof c[1] === 'function' ? c[1](row) : row[c[1]];
   view.innerHTML = `<div class="pad"><a class="btn alt" href="#/admin/integrations" style="margin:0 0 14px">Exports and connections to other apps</a><div class="tiles">${tiles.map(x => `<div class="tile"><b>${esc(x[1])}</b><span>${esc(x[0])}${x[2] ? `<br>${esc(x[2])}` : ''}</span></div>`).join('')}</div>

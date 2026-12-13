@@ -1,6 +1,6 @@
 // Suppliers: contact details and an exact location, shown on the map to admins and crews.
 // A supplier's people can get their own account (linked to the supplier) to chat and see the orders for their supplies.
-import { HttpError, json, str, num, readJson, route } from './http.js';
+import { HttpError, json, str, num, readJson, route, parseCsv } from './http.js';
 import { canSeeSupplies } from './core.js';
 
 const COLS = `s.id, s.name, s.contact_name, s.phone, s.email, s.website, s.address, s.lat, s.lng, s.notes, s.active, s.created_at,
@@ -68,4 +68,49 @@ route('PATCH', '/api/admin/suppliers/(\\d+)', async (req, env, ctx, { params }) 
   // Keep the supplier name shown on its supplies in step.
   await env.DB.prepare('UPDATE supplies SET supplier = ? WHERE supplier_id = ?').bind(f.name, id).run();
   return json({ supplier: await one(env, id) });
+}, { admin: true });
+
+// CSV import. Columns (any order, case-insensitive): name, contact, phone, email, website, address, notes.
+// Rows are matched on name: new names are added, existing ones are updated. An empty or missing column keeps what the
+// supplier already has, so a short file never wipes contact details. Location comes from the map afterwards.
+const SUPPLIER_HEADER = { name: 'name', nom: 'name', supplier: 'name', fournisseur: 'name',
+  contact: 'contact', 'contact name': 'contact', contact_name: 'contact', 'contact person': 'contact',
+  phone: 'phone', telephone: 'phone', 'téléphone': 'phone', tel: 'phone', mobile: 'phone',
+  email: 'email', courriel: 'email', 'e-mail': 'email', mail: 'email',
+  website: 'website', web: 'website', site: 'website', 'site web': 'website', url: 'website',
+  address: 'address', adresse: 'address', location: 'address',
+  notes: 'notes', note: 'notes', remarks: 'notes', remarques: 'notes' };
+
+route('POST', '/api/admin/suppliers/import', async (req, env) => {
+  const rows = parseCsv((await readJson(req, 2_000_000)).csv || '');
+  if (rows.length < 2) throw new HttpError(400, 'The file needs a header row and at least one supplier.');
+  if (rows.length > 2001) throw new HttpError(400, 'Import up to 2,000 suppliers at a time.');
+  const cols = rows[0].map((h) => SUPPLIER_HEADER[h.trim().toLowerCase()] || null);
+  if (!cols.includes('name')) throw new HttpError(400, 'The header row needs at least a "name" column.');
+  const errors = [], stmts = [];
+  let created = 0, updated = 0;
+  const seen = new Set();
+  for (let i = 1; i < rows.length; i++) {
+    const rec = {};
+    cols.forEach((c, j) => { if (c) rec[c] = (rows[i][j] || '').trim(); });
+    // Columns may be missing from the header, so every optional field is read safely.
+    const field = (k, max) => String(rec[k] ?? '').slice(0, max);
+    const name = field('name', 120);
+    if (!name) { errors.push({ row: i + 1, error: 'Give the supplier a name.' }); continue; }
+    const key = name.toLowerCase();
+    if (seen.has(key)) { errors.push({ row: i + 1, error: `${name} appears twice in the file.` }); continue; }
+    seen.add(key);
+    let website = field('website', 300);
+    if (website && !/^https?:\/\//i.test(website)) website = `https://${website}`;
+    const email = field('email', 200);
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { errors.push({ row: i + 1, error: `${email} is not a valid email address.` }); continue; }
+    const exists = await env.DB.prepare('SELECT id FROM suppliers WHERE name = ?').bind(name).first();
+    if (exists) updated++; else created++;
+    stmts.push(env.DB.prepare(`INSERT INTO suppliers (name, contact_name, phone, email, website, address, notes) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(name) DO UPDATE SET ${['contact_name', 'phone', 'email', 'website', 'address', 'notes']
+        .map((c) => `${c} = CASE WHEN excluded.${c} != '' THEN excluded.${c} ELSE suppliers.${c} END`).join(', ')}`)
+      .bind(name, field('contact', 120), field('phone', 40), email, website, field('address', 300), field('notes', 2000)));
+  }
+  for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+  return json({ created, updated, errors });
 }, { admin: true });

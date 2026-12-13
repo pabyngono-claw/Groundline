@@ -1,0 +1,30 @@
+// Local-only config: same as wrangler.jsonc but WITHOUT the AI binding,
+// which only works against Cloudflare's servers and forces wrangler dev
+// to open a remote proxy session (needs CLOUDFLARE_API_TOKEN).
+// Running `wrangler dev -c wrangler.local.jsonc` serves the whole app
+// locally; AI-only features (voice reports, translation, photo search)
+// return 503 — everything else works offline against local D1 + R2.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "groundline",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-09-01",
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "groundline",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "groundline-photos" }],
+  "durable_objects": { "bindings": [{ "name": "JOB_ROOM", "class_name": "JobRoom" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["JobRoom"] }]
+}

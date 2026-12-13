@@ -8,6 +8,7 @@ import { roleIn, room, MSG_SELECT, shapeMessage, postMessage, serveObject, clien
 import { signupWithInvite } from './admin.js';
 import './supplies.js';
 import './orders.js';
+import './tasks.js';
 import './map.js';
 import './reports.js';
 import './schedule.js';

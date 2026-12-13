@@ -159,7 +159,12 @@ route('GET', '/api/admin/reports', async (req, env) => {
       (SELECT COUNT(*) FROM orders WHERE status = 'approved') AS orders_approved,
       (SELECT COUNT(*) FROM orders WHERE status = 'rejected') AS orders_rejected,
       (SELECT COUNT(*) FROM messages WHERE kind != 'system') AS messages,
-      (SELECT COUNT(*) FROM photos) AS photos`);
+      (SELECT COUNT(*) FROM photos) AS photos,
+      (SELECT COUNT(*) FROM tasks) AS tasks,
+      (SELECT COUNT(*) FROM tasks WHERE status = 'todo') AS tasks_todo,
+      (SELECT COUNT(*) FROM tasks WHERE status = 'in_progress') AS tasks_in_progress,
+      (SELECT COUNT(*) FROM tasks WHERE status = 'done') AS tasks_done,
+      (SELECT COUNT(*) FROM tasks WHERE status != 'done' AND due_date IS NOT NULL AND due_date < date('now')) AS tasks_overdue`);
   const users = await q(`SELECT u.id, u.name, u.email, u.role, u.disabled, u.created_at, u.last_seen_at,
       (SELECT COUNT(*) FROM members WHERE user_id = u.id) AS projects,
       (SELECT COUNT(*) FROM messages WHERE user_id = u.id AND kind != 'system') AS messages,
@@ -184,7 +189,17 @@ route('GET', '/api/admin/reports', async (req, env) => {
   const months = await q(`SELECT substr(created_at, 1, 7) AS month, COUNT(*) AS orders,
       SUM(status = 'approved') AS approved, SUM(status = 'rejected') AS rejected, SUM(status = 'pending') AS pending
     FROM orders GROUP BY month ORDER BY month DESC LIMIT 12`);
-  return json({ totals, users: users.map((u) => ({ ...u, disabled: !!u.disabled })), projects, supplies, months });
+  // Tasks: status and delay, per project and per person. Overdue = the due date has passed and the task isn't done.
+  const LATE = "t.status != 'done' AND t.due_date IS NOT NULL AND t.due_date < date('now')";
+  const tasks_by_project = await q(`SELECT j.id, j.name, COUNT(t.id) AS total,
+      COALESCE(SUM(t.status = 'todo'), 0) AS todo, COALESCE(SUM(t.status = 'in_progress'), 0) AS in_progress,
+      COALESCE(SUM(t.status = 'done'), 0) AS done, COALESCE(SUM(CASE WHEN ${LATE} THEN 1 END), 0) AS overdue
+    FROM jobs j LEFT JOIN tasks t ON t.job_id = j.id GROUP BY j.id ORDER BY overdue DESC, total DESC, j.name`);
+  const tasks_people = await q(`SELECT u.id, u.name, COUNT(t.id) AS assigned,
+      COALESCE(SUM(t.status = 'in_progress'), 0) AS in_progress, COALESCE(SUM(t.status = 'done'), 0) AS done,
+      COALESCE(SUM(CASE WHEN ${LATE} THEN 1 END), 0) AS overdue, MAX(CASE WHEN t.status != 'done' THEN t.due_date END) AS next_due
+    FROM users u JOIN tasks t ON t.assignee_id = u.id GROUP BY u.id ORDER BY overdue DESC, assigned DESC, u.name`);
+  return json({ totals, users: users.map((u) => ({ ...u, disabled: !!u.disabled })), projects, supplies, months, tasks_by_project, tasks_people });
 }, { admin: true });
 
 // ---------- requests to join ----------

@@ -135,3 +135,16 @@ route('GET', '/api/export/orders.csv', async (req, env, ctx, { url }) => {
     results.map((o) => [o.id, o.created_at, o.job_name, o.user_name, o.status, o.needed_by, o.note, o.decided_at, o.decided_by, o.decision_note, o.reference, o.supply, o.unit, o.supplier,
       o.price_cents == null ? '' : (o.price_cents / 100).toFixed(2), o.quantity, o.price_cents == null ? '' : ((o.price_cents * o.quantity) / 100).toFixed(2)]), url);
 }, { admin: true, key: true });
+
+// Tasks with their status and delay, for job costing and follow-up. The whole list, whichever dates are asked.
+route('GET', '/api/export/tasks.csv', async (req, env, ctx, { url }) => {
+  const { results } = await env.DB.prepare(`SELECT t.*, j.name AS job_name, u.name AS assignee_name, c.name AS created_by_name
+    FROM tasks t JOIN jobs j ON j.id = t.job_id LEFT JOIN users u ON u.id = t.assignee_id LEFT JOIN users c ON c.id = t.created_by
+    ORDER BY j.name, (t.status != 'done') DESC, t.due_date IS NULL, t.due_date`).all();
+  const today = new Date().toISOString().slice(0, 10);
+  const late = (t) => t.status !== 'done' && t.due_date && t.due_date < today ? Math.round((Date.parse(today) - Date.parse(t.due_date)) / 864e5) : null;
+  const text = '﻿' + [['Project', 'Task', 'Description', 'Location', 'Assigned to', 'Status', 'Due date', 'Days late', 'Completed at', 'Created by', 'Created at'],
+    ...results.map((t) => [t.job_name, t.title, t.details, t.location, t.assignee_name, t.status, t.due_date, late(t), t.completed_at, t.created_by_name, t.created_at]
+      .map(cell))].map((r) => r.join(',')).join('\r\n') + '\r\n';
+  return new Response(text, { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="groundline-tasks-${today}.csv"`, 'Cache-Control': 'no-store', ...SECURITY_HEADERS } });
+}, { admin: true, key: true });

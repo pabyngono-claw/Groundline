@@ -18,7 +18,7 @@ It runs on Cloudflare:
 **Accounts and people**
 - The first account created becomes the admin. After that, sign-up is by invitation only.
 - Admins create invitation links (optionally for a specific email, as admin, and straight into chosen projects) and share them by WhatsApp, email or copy and paste. Links work once and expire after 14 days, and can be cancelled.
-- Admins add and remove people on projects, make other admins, and turn accounts off.
+- Admins add and remove people on projects, assign roles (member or admin, straight from the People page), and turn accounts off.
 - Anyone can ask for access from the sign-in screen ("New here? Ask for access"). Admins see the requests under More > People, approve them into chosen projects (which creates an invitation to share) or decline them.
 
 **Projects**
@@ -27,9 +27,11 @@ It runs on Cloudflare:
 - Only people on a project (and admins) can open it.
 - Each project has a location picked on a map (address search, "where I am now", or a dragged pin) and a site access note. The project's Info panel shows a small map and a Directions button.
 - Check in and check out on site: the phone's position is saved with the distance from the project, and a note is posted in the chat.
+- Tasks: admins create them (name, description, location, due date) and assign them to someone on the crew. The crew keeps the status up to date (to do, in progress, done), each step is posted in the project chat, and late tasks are flagged.
 
 **Supplies and orders**
-- Admins add supplies with a name, reference, details, category, unit, supplier, price and up to 8 images, or import a CSV list (matched on reference, so re-importing updates).
+- Admins add supplies with a name, reference, details, category, unit, supplier, price and up to 8 images, or import a CSV list (matched on reference, so re-importing updates). A catalog template is on the Supplies page.
+- Suppliers can be imported from a CSV too, matched on name (a template is on the Suppliers page).
 - People on a project search supplies by name or reference, or by photo: Workers AI describes the photo and the words are matched against the catalog and the descriptions of supply images.
 - People on a project order supplies. Admins approve or reject (with a reason). Each step is posted in the project chat.
 
@@ -45,28 +47,29 @@ It runs on Cloudflare:
 - Weather fills from the phone's location (Open-Meteo). Drafts are private; submitting posts a note in the chat. Reports can be shared, printed or saved as PDF, and are saved on the phone when there is no signal.
 
 **Map**
-- The Map screen shows projects, site photos, suppliers and, for admins, each person's check-ins and daily reports (their interventions), filtered by project, person and period. Each project also keeps its Photo map tab.
+- The Map screen shows projects, site photos, suppliers and, for admins, each person's check-ins and daily reports (their interventions). Pick a project, a person or a supplier and the map shows exactly that selection, together with the period filter. Each project also keeps its Photo map tab.
 
 **Suppliers**
 - Suppliers have their own records (contact, phone, email, website, location, notes), are shown on the map and linked to supplies. Admins can invite a supplier's staff, who then see only Messages and the approved orders for their own supplies.
 
 **Messages**
-- One-to-one chat between people, and with supplier contacts, live over WebSocket, with unread counts.
+- One-to-one chat between people, and with supplier contacts, live over WebSocket, with unread counts. The chat page lists conversations by project (project chats on top, direct messages below) and can be filtered by project and by person.
 
 **Crew schedule**
 - Admins plan people on projects by day (several people and days at once, with times and a note), see who isn't planned or is double-booked, copy last week, and send the week by WhatsApp. Planning someone on a project adds them to it.
+- The calendar has day, week, month and year views: tap any day in the month or year grid to open and plan it.
 - Everyone else gets "My week": their projects, times, address and who they work with.
 
 **Translation**
 - Each person picks their language in Settings. Chat messages translate with a tap, or automatically; daily reports translate too. Llama 3.3 translates, keeping trade terms, numbers and references; each message is translated once per language and cached.
 
 **Connections to other software (admins, under Reports > Exports and connections)**
-- CSV downloads for a date range: daily reports, a timesheet from the schedule with planned hours, site photos with locations and links, and supply orders with prices and line totals.
-- Webhooks: Groundline posts an event to any https address (Zapier, Make, n8n...) when a message, photo, daily report, order, decision or schedule change happens, signed with HMAC-SHA256 (`X-Groundline-Signature`).
-- Read-only API keys (`Authorization: Bearer gl_...`) for projects, chat, photos, reports, schedule, orders and the CSV exports. The full list is on that screen.
+- CSV downloads for a date range: daily reports, a timesheet from the schedule with planned hours, site photos with locations and links, supply orders with prices and line totals, and tasks with status and delay.
+- Webhooks: Groundline posts an event to any https address (Zapier, Make, n8n...) when a message, photo, daily report, order, task, decision or schedule change happens, signed with HMAC-SHA256 (`X-Groundline-Signature`).
+- Read-only API keys (`Authorization: Bearer gl_...`) for projects, chat, photos, reports, schedule, orders, tasks and the CSV exports. The full list is on that screen.
 
 **Reports (admins)**
-- Totals, plus tables of people, projects, supplies and orders by month, each downloadable as CSV.
+- Totals, plus tables of people, projects, supplies, orders by month, and tasks by project and by person (status, in progress, done and late), each downloadable as CSV.
 
 ## Run it on your computer
 
@@ -96,6 +99,7 @@ On the first run the workflow creates the `groundline` D1 database, the `groundl
 - `src/supplies.js`: supplies catalog, CSV import, search by text and photo.
 - `src/orders.js`: orders and approvals.
 - `src/reports.js`: daily reports, voice to text, AI sorting and drafting. `src/ai.js`: Workers AI helpers.
+- `src/tasks.js`: tasks on a project (create, assign, status).
 - `src/locations.js`: check-ins and the combined map. `src/suppliers.js`: suppliers. `src/direct.js`: one-to-one messages.
 - `src/map.js`: photos of all projects for the map. `src/schedule.js`: crew schedule. `src/translate.js`: languages and translation.
 - `src/integrations.js`: API keys, webhooks, CSV exports. `src/events.js`: webhook delivery.
@@ -108,6 +112,6 @@ On the first run the workflow creates the `groundline` D1 database, the `groundl
 
 ## Not built yet
 
-Email sending from the app (invites open your own email app for now), tasks, plans with pins, push notifications, the WhatsApp and SMS bridge, budgets, ready-made connectors for specific software (other than through webhooks and the API), billing and App Store / Google Play apps (the web app installs to the home screen instead).
+Email sending from the app (invites open your own email app for now), plans with pins, push notifications, the WhatsApp and SMS bridge, budgets, ready-made connectors for specific software (other than through webhooks and the API), billing and App Store / Google Play apps (the web app installs to the home screen instead).
 
 Map tiles come from OpenStreetMap and address search from Nominatim, which are fine for testing. Switch to a paid tile provider (MapTiler or Mapbox) before real use.

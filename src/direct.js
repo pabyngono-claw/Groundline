@@ -27,15 +27,19 @@ const shape = (d) => ({ id: d.id, conversationId: d.conversation_id, kind: 'text
 route('GET', '/api/contacts', async (req, env, ctx, { user }) => json({ contacts: await contacts(env, user) }));
 
 route('GET', '/api/conversations', async (req, env, ctx, { user }) => {
+  // The projects this conversation is about: for crews, the projects both people are on; for admins, the other person's projects.
+  const projects = user.role === 'admin'
+    ? `(SELECT json_group_array(json_object('id', j.id, 'name', j.name)) FROM members m JOIN jobs j ON j.id = m.job_id WHERE m.user_id = o.id)`
+    : `(SELECT json_group_array(json_object('id', j.id, 'name', j.name)) FROM members m1 JOIN members m2 ON m2.job_id = m1.job_id AND m2.user_id = o.id JOIN jobs j ON j.id = m1.job_id WHERE m1.user_id = ?1)`;
   const { results } = await env.DB.prepare(`SELECT c.id, o.id AS other_id, o.name AS other_name, o.supplier_id, s.name AS supplier_name, me.last_read_id,
-      lm.body AS last_body, lm.created_at AS last_at, lm.user_id AS last_user,
+      lm.body AS last_body, lm.created_at AS last_at, lm.user_id AS last_user, ${projects} AS projects,
       (SELECT COUNT(*) FROM direct_messages d WHERE d.conversation_id = c.id AND d.id > me.last_read_id AND d.user_id != ?1) AS unread
     FROM conversation_members me JOIN conversations c ON c.id = me.conversation_id
     JOIN conversation_members om ON om.conversation_id = c.id AND om.user_id != ?1 JOIN users o ON o.id = om.user_id LEFT JOIN suppliers s ON s.id = o.supplier_id
     LEFT JOIN direct_messages lm ON lm.id = (SELECT MAX(id) FROM direct_messages WHERE conversation_id = c.id)
     WHERE me.user_id = ?1 ORDER BY COALESCE(lm.created_at, c.created_at) DESC`).bind(user.id).all();
   return json({ conversations: results.map((r) => ({ id: r.id, other: { id: r.other_id, name: r.other_name, supplier: r.supplier_id ? { id: r.supplier_id, name: r.supplier_name } : null },
-    last: r.last_at ? { body: r.last_body, createdAt: r.last_at, mine: r.last_user === user.id } : null, unread: r.unread })) });
+    projects: JSON.parse(r.projects || '[]'), last: r.last_at ? { body: r.last_body, createdAt: r.last_at, mine: r.last_user === user.id } : null, unread: r.unread })) });
 });
 
 route('GET', '/api/conversations/unread', async (req, env, ctx, { user }) => {

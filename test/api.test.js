@@ -516,6 +516,93 @@ test('direct messages between people and with supplier contacts', async () => {
   assert.ok(marco && ana);
 });
 
+test('tasks: admin creates and assigns, the crew updates status, reports show delays', async () => {
+  const users = (await A('/api/admin/users')).data.users;
+  const marco = users.find((u) => u.name === 'Marco');
+  const tomorrow = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  // Only admins create tasks; the project's own people and outsiders cannot.
+  assert.equal((await B(`/api/jobs/${job.id}/tasks`, { method: 'POST', body: { title: 'Nope' } })).status, 403);
+  assert.equal((await S(`/api/jobs/${job.id}/tasks`)).status, 404);
+  assert.equal((await A(`/api/jobs/${job.id}/tasks`, { method: 'POST', body: { title: ' ' } })).status, 400);
+  assert.equal((await A(`/api/jobs/${job.id}/tasks`, { method: 'POST', body: { title: 'X', dueDate: '2026-13-45' } })).status, 400);
+  assert.equal((await A(`/api/jobs/${job.id}/tasks`, { method: 'POST', body: { title: 'X', status: 'halfway' } })).status, 400);
+  assert.equal((await A(`/api/jobs/${job.id}/tasks`, { method: 'POST', body: { title: 'X', assigneeId: 999999 } })).status, 400, 'assignees must be on the project');
+  const t = await A(`/api/jobs/${job.id}/tasks`, { method: 'POST', body: { title: 'Pour the east slab', details: 'Level 3, cure 48h', location: 'East half', assigneeId: marco.id, dueDate: yesterday, status: 'todo' } });
+  assert.equal(t.status, 201, JSON.stringify(t.data));
+  const task = t.data.task;
+  assert.equal(task.assignee.id, marco.id); assert.equal(task.status, 'todo'); assert.equal(task.dueDate, yesterday);
+  const msgs = (await B(`/api/jobs/${job.id}/messages?limit=3`)).data.messages;
+  assert.match(msgs.at(-1).body, /added the task "Pour the east slab", assigned to Marco/);
+  // The assignee moves it along, but can't rewrite the task itself.
+  assert.equal((await B(`/api/tasks/${task.id}`, { method: 'PATCH', body: { status: 'in_progress' } })).data.task.status, 'in_progress');
+  assert.equal((await B(`/api/tasks/${task.id}`, { method: 'PATCH', body: { title: 'X' } })).status, 403);
+  assert.equal((await S(`/api/tasks/${task.id}`, { method: 'PATCH', body: { status: 'done' } })).status, 404);
+  assert.equal((await A(`/api/tasks/${task.id}`, { method: 'PATCH', body: { status: 'nope' } })).status, 400);
+  // Filters: by status and by person.
+  assert.equal((await B(`/api/jobs/${job.id}/tasks?status=in_progress`)).data.tasks.length, 1);
+  assert.equal((await B(`/api/jobs/${job.id}/tasks?mine=1`)).data.tasks.length, 1);
+  assert.equal((await S(`/api/jobs/${job.id}/tasks`)).status, 404);
+  const fin = await B(`/api/tasks/${task.id}`, { method: 'PATCH', body: { status: 'done' } });
+  assert.equal(fin.data.task.status, 'done'); assert.ok(fin.data.task.completedAt);
+  // A second task, overdue on purpose: it shows up in the reports as late.
+  const late = (await A(`/api/jobs/${job.id}/tasks`, { method: 'POST', body: { title: 'Late framing', assigneeId: marco.id, dueDate: yesterday } })).data.task;
+  const rep = (await A('/api/admin/reports')).data;
+  assert.equal(rep.totals.tasks, 2); assert.equal(rep.totals.tasks_done, 1); assert.equal(rep.totals.tasks_overdue, 1);
+  const bp = rep.tasks_by_project.find((p) => p.id === job.id);
+  assert.equal(bp.total, 2); assert.equal(bp.done, 1); assert.equal(bp.overdue, 1);
+  const person = rep.tasks_people.find((p) => p.name === 'Marco');
+  assert.equal(person.assigned, 2); assert.equal(person.overdue, 1);
+  const csvText = new TextDecoder().decode((await A('/api/export/tasks.csv')).bytes);
+  assert.match(csvText, /Pour the east slab/); assert.match(csvText, /Days late/);
+  assert.match(csvText, new RegExp(`${yesterday},1,`), 'the overdue task shows one day late');
+  assert.equal((await B('/api/export/tasks.csv')).status, 403);
+  // Admin edits and reassigns; deletion is the admin's too.
+  const ed = await A(`/api/tasks/${task.id}`, { method: 'PATCH', body: { dueDate: tomorrow, location: 'West half', details: 'Cure 72h' } });
+  assert.equal(ed.data.task.dueDate, tomorrow); assert.equal(ed.data.task.location, 'West half');
+  const moved = await A(`/api/tasks/${late.id}`, { method: 'PATCH', body: { assigneeId: null } });
+  assert.equal(moved.data.task.assignee, null);
+  assert.equal((await B(`/api/tasks/${late.id}`, { method: 'DELETE' })).status, 403);
+  assert.equal((await A(`/api/tasks/${late.id}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await A(`/api/tasks/${late.id}`, { method: 'DELETE' })).status, 404);
+});
+
+test('suppliers can be imported from a CSV template', async () => {
+  assert.equal((await B('/api/admin/suppliers/import', { method: 'POST', body: { csv: 'name\nX' } })).status, 403);
+  assert.equal((await A('/api/admin/suppliers/import', { method: 'POST', body: { csv: '' } })).status, 400);
+  assert.equal((await A('/api/admin/suppliers/import', { method: 'POST', body: { csv: 'contact\nJane' } })).status, 400, 'a name column is required');
+  const csv = 'Name;Contact;Phone;Email;Website;Address;Notes\nNorthside Electrical;Jane Doe;+1 555 0100;sales@northside.test;northside.test;9 Mill Rd;Delivers Tuesdays\nAcme Steel;John Roe;+1 555 0111;not-an-email;acme.test;4 Foundry Ln;\n;No Name;;;;;\nNorthside Electrical;Jane D.;+1 555 0100;sales@northside.test;northside.test;9 Mill Rd;Twice in the file\n';
+  const imp = await A('/api/admin/suppliers/import', { method: 'POST', body: { csv } });
+  assert.equal(imp.status, 200, JSON.stringify(imp.data));
+  assert.equal(imp.data.created, 1); assert.equal(imp.data.updated, 0);
+  assert.deepEqual(imp.data.errors.map((e) => e.row), [3, 4, 5]);
+  const vs = (await A('/api/suppliers?all=1')).data.suppliers.find((x) => x.name === 'Northside Electrical');
+  assert.equal(vs.contactName, 'Jane Doe'); assert.equal(vs.website, 'https://northside.test'); assert.equal(vs.address, '9 Mill Rd');
+  // Importing again updates the same supplier instead of doubling it.
+  const again = await A('/api/admin/suppliers/import', { method: 'POST', body: { csv: 'name,contact\nNorthside Electrical,Jane D. Roe\n' } });
+  assert.equal(again.data.created, 0); assert.equal(again.data.updated, 1);
+  assert.equal((await A('/api/suppliers?all=1')).data.suppliers.find((x) => x.name === 'Northside Electrical').contactName, 'Jane D. Roe');
+  // Columns left out of the file (or left empty) keep what the supplier already had.
+  const kept = (await A('/api/suppliers?all=1')).data.suppliers.find((x) => x.name === 'Northside Electrical');
+  assert.equal(kept.phone, '+1 555 0100'); assert.equal(kept.address, '9 Mill Rd'); assert.equal(kept.email, 'sales@northside.test');
+});
+
+test('chat: conversations know their shared projects for the chat page filters', async () => {
+  const ana = (await A('/api/admin/users')).data.users.find((u) => u.name === 'Ana');
+  const marco = (await A('/api/admin/users')).data.users.find((u) => u.name === 'Marco');
+  const conv = await A('/api/conversations', { method: 'POST', body: { userId: marco.id } });
+  assert.equal(conv.status, 201);
+  const mine = (await A('/api/conversations')).data.conversations.find((x) => x.other.id === marco.id);
+  assert.ok(Array.isArray(mine.projects), 'the conversation lists projects');
+  assert.ok(mine.projects.some((p) => p.name === 'Riverside Medical'));
+  const theirs = (await B('/api/conversations')).data.conversations.find((x) => x.other.id === ana.id);
+  assert.ok(theirs.projects.some((p) => p.name === 'Oak Street'), 'projects both people are on');
+  const sal = (await A('/api/admin/users')).data.users.find((u) => u.name === 'Sal');
+  const salConv = (await B('/api/conversations')).data.conversations.find((x) => x.other.id === sal.id);
+  assert.ok(salConv, 'Marco talks with the supplier contact');
+  assert.deepEqual(salConv.projects, [], 'a supplier contact shares no projects');
+});
+
 test('sign-in is rate limited after repeated failures', async () => {
   const D = client(); let last;
   for (let i = 0; i < 11; i++) last = await D('/api/auth/login', { method: 'POST', body: { email: 'marco@site.test', password: 'nope-nope' } });

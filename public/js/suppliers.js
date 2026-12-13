@@ -26,18 +26,40 @@ async function renderSuppliers() {
   screen('supplies', 'Supplies');
   const view = $('#view');
   view.innerHTML = `<div class="tabs" role="tablist"><a role="tab" class="tablink" href="#/admin/supplies">Catalog</a><button role="tab" aria-selected="true">Suppliers</button></div>
-    <div class="pad"><button class="btn" id="sadd" style="margin:0 0 12px">Add supplier</button><div id="slist"><p class="empty">Loading</p></div></div>`;
+    <div class="pad"><div class="row2" style="margin-bottom:12px"><button class="btn sm" id="sadd">Add supplier</button><button class="btn sm alt" id="simp">Import a list</button></div>
+      <button class="btn ghost sm" id="stpl" style="margin:0 0 12px">Download the suppliers template</button>
+      <div id="slist"><p class="empty">Loading</p></div></div>`;
   $('#sadd').onclick = () => editSupplier(null, renderSuppliers);
+  $('#simp').onclick = () => importSuppliers(renderSuppliers);
+  $('#stpl').onclick = () => GL.downloadCsv('groundline-suppliers-template.csv', [['name', 'contact', 'phone', 'email', 'website', 'address', 'notes'], ['Valley Supply', 'Jane Doe', '+1 555 0100', 'sales@valley.test', 'valleysupply.test', '9 Mill Rd, Springfield', 'Delivers Tuesdays and Fridays'], ['Acme Steel', 'John Roe', '+1 555 0111', 'orders@acme.test', 'acmesteel.test', '4 Foundry Ln, Dover', 'Account 40231, 30 days']]);
   try {
     const { suppliers } = await api('/api/suppliers?all=1');
     $h('#slist').innerHTML = suppliers.length ? suppliers.map((s) => `<button class="card rep" data-s="${s.id}" style="${s.active ? '' : 'opacity:.55'}"><div class="row"><b>${esc(s.name)}</b>${s.lat != null ? '<span class="pill approved">On the map</span>' : '<span class="pill pending">No location</span>'}</div>
       <div class="muted">${esc([s.contactName, s.phone, s.email].filter(Boolean).join(' · ') || 'No contact details yet')}</div>
       <div class="muted">${s.supplies} suppl${s.supplies === 1 ? 'y' : 'ies'}${s.contacts.length ? ` · ${s.contacts.length} on Groundline` : ''}</div></button>`).join('')
-      : '<div class="empty"><p>No suppliers yet. Add one, or type a supplier name on a supply.</p></div>';
+      : '<div class="empty"><p>No suppliers yet. Add one, import a list, or type a supplier name on a supply.</p></div>';
     $h('#slist').onclick = (e) => { const c = e.target.closest('[data-s]'); if (c) editSupplier(suppliers.find((x) => x.id === Number(c.dataset.s)), renderSuppliers); };
   } catch (e) { $h('#slist').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 GL.addRoute(/^#\/admin\/suppliers$/, renderSuppliers, { admin: true });
+
+// Import suppliers from a spreadsheet saved as CSV. Rows are matched on name: existing ones are updated.
+function importSuppliers(done) {
+  const sh = sheet(`<h2>Import suppliers</h2>
+    <p>Save your spreadsheet as CSV. The header row needs at least a <b>name</b> column. It can also have <b>contact</b>, <b>phone</b>, <b>email</b>, <b>website</b>, <b>address</b> and <b>notes</b>.</p>
+    <p class="muted">A row whose name already exists updates that supplier. Set each supplier's map location afterwards.</p>
+    <button class="btn ghost" type="button" id="stpl2">Download a template</button>
+    <form class="sf"><label class="f" for="scsv">CSV file</label><input class="in" id="scsv" type="file" accept=".csv,text/csv" required>
+    <div class="err" role="alert"></div><div id="sres"></div><button class="btn" type="submit">Import</button></form>`,
+    async (x) => {
+      const f = $('#scsv', x).files[0]; if (!f) throw new Error('Choose a CSV file.');
+      if (f.size > 1900000) throw new Error('The file is too big. Split it into parts of 2,000 rows or fewer.');
+      const r = await api('/api/admin/suppliers/import', { method: 'POST', body: { csv: await f.text() } });
+      $('#sres', x).innerHTML = `<div class="card"><b>${r.created} added, ${r.updated} updated</b>${r.errors.length ? `<p class="err" style="margin:6px 0 0">${r.errors.length} row${r.errors.length > 1 ? 's' : ''} skipped:</p><ul class="items">${r.errors.slice(0, 30).map((e) => `<li><span>Row ${e.row}</span><span>${esc(e.error)}</span></li>`).join('')}</ul>` : ''}</div>`;
+      done(); return false;
+    });
+  $('#stpl2', sh).onclick = () => GL.downloadCsv('groundline-suppliers-template.csv', [['name', 'contact', 'phone', 'email', 'website', 'address', 'notes'], ['Valley Supply', 'Jane Doe', '+1 555 0100', 'sales@valley.test', 'valleysupply.test', '9 Mill Rd, Springfield', 'Delivers Tuesdays and Fridays'], ['Acme Steel', 'John Roe', '+1 555 0111', 'orders@acme.test', 'acmesteel.test', '4 Foundry Ln, Dover', 'Account 40231, 30 days']]);
+}
 
 function editSupplier(s, done) {
   const v = (k) => esc(s ? s[k] ?? '' : '');
