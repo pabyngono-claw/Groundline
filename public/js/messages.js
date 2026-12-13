@@ -24,15 +24,42 @@ async function renderList() {
   $('#newdm').onclick = pickContact;
   if (sup) $('#dmset').onclick = () => GL.settings();
   const view = $('#view');
-  view.innerHTML = '<div class="pad" id="clist"><p class="empty">Loading messages</p></div>';
+  // Conversations by project: project chats on top, direct messages below, both narrowed by the filters.
+  view.innerHTML = `${sup ? '' : `<div class="mapbar"><div class="bar" style="margin:0"><select class="in" id="cfj" aria-label="Filter by project"><option value="">All projects</option></select>
+      <select class="in" id="cfu" aria-label="Filter by person"><option value="">All people</option></select></div></div>`}
+    <div class="pad" id="clist"><p class="empty">Loading messages</p></div>`;
+  let conversations = [], jobs = [];
   try {
-    const { conversations } = await api('/api/conversations');
-    $h('#clist').innerHTML = conversations.length ? conversations.map((c) => `<a class="card job" href="#/messages/${c.id}" style="text-decoration:none"><div class="av" style="background:${color(c.other.id)}">${initials(c.other.name)}</div>
+    [ { conversations }, jobs ] = await Promise.all([api('/api/conversations'), sup ? Promise.resolve([]) : GL.jobs()]);
+  } catch (e) { $h('#clist').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  const jf = $('#cfj'), uf = $('#cfu');
+  if (jf) jf.insertAdjacentHTML('beforeend', jobs.map((j) => `<option value="${j.id}">${esc(j.name)}</option>`).join(''));
+  if (uf) uf.insertAdjacentHTML('beforeend', [...new Map(conversations.map((c) => [c.other.id, c.other.name])).entries()]
+    .sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => `<option value="${id}">${esc(name)}</option>`).join(''));
+  const draw = () => {
+    const pj = jf ? jf.value : '', pu = uf ? uf.value : '';
+    // A person filter keeps the project chats that person is on (as known from your conversation with them).
+    const withPerson = pu ? new Set(conversations.filter((c) => String(c.other.id) === pu).flatMap((c) => c.projects.map((p) => p.id))) : null;
+    const projects = jobs.filter((j) => (!pj || String(j.id) === pj) && (!withPerson || withPerson.has(j.id)));
+    const dms = conversations.filter((c) => (!pu || String(c.other.id) === pu) && (!pj || c.projects.some((p) => String(p.id) === pj)));
+    const dmCard = (c) => `<a class="card job" href="#/messages/${c.id}" style="text-decoration:none"><div class="av" style="background:${color(c.other.id)}">${initials(c.other.name)}</div>
       <div><div class="row"><h3>${esc(c.other.name)} ${tag(c.other)}</h3>${c.unread ? `<span class="dot inline">${c.unread}</span>` : ''}</div>
-      <p>${c.last ? `${c.last.mine ? 'You: ' : ''}${esc(c.last.body)}` : 'No messages yet'}</p>${c.last ? `<p>${esc(time(c.last.createdAt))}</p>` : ''}</div></a>`).join('')
-      : `<div class="empty"><h2 style="font-size:28px;color:var(--ink)">No messages yet</h2><p>Message someone on your projects${GL.navKind() === 'supplier' ? '' : ', an admin, or a supplier'} directly.</p><button class="btn" id="first">New message</button></div>`;
+      ${!pj && c.projects.length ? `<p class="muted">${esc(c.projects.map((p) => p.name).join(', '))}</p>` : ''}
+      <p>${c.last ? `${c.last.mine ? 'You: ' : ''}${esc(c.last.body)}` : 'No messages yet'}</p>${c.last ? `<p>${esc(time(c.last.createdAt))}</p>` : ''}</div></a>`;
+    const projCard = (j) => `<a class="card job" href="#/project/${j.id}/chat" style="text-decoration:none"><div class="av" style="background:${color(j.id)}">${initials(j.name)}</div>
+      <div><div class="row"><h3>${esc(j.name)}</h3>${j.pending_orders ? `<span class="dot inline">${j.pending_orders}</span>` : ''}</div>
+      <p>${j.last_at ? esc(j.last_kind === 'photo' && !j.last_body ? 'Photo' : j.last_body) : esc(j.address || 'No messages yet')}</p>
+      <p>${j.member_count} ${j.member_count === 1 ? 'person' : 'people'} on the project</p></div></a>`;
+    $h('#clist').innerHTML = `
+      ${projects.length ? `<div class="sec">Project conversations</div>${projects.map(projCard).join('')}` : ''}
+      <div class="sec">Direct messages${pj || pu ? ' matching the filters' : ''}</div>
+      ${dms.length ? dms.map(dmCard).join('')
+        : `<p class="empty">${pj || pu ? 'No direct message matches these filters.' : 'No messages yet.'}</p>${!pj && !pu && !sup ? '<div class="empty"><button class="btn" id="first">New message</button></div>' : ''}`}`;
     const f = $('#first'); if (f) f.onclick = pickContact;
-  } catch (e) { $h('#clist').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  };
+  if (jf) jf.onchange = draw;
+  if (uf) uf.onchange = draw;
+  draw();
 }
 
 async function pickContact() {

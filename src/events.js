@@ -1,6 +1,6 @@
 // Events pushed to webhooks (Zapier, Make, n8n, or any software with a webhook URL).
 // Body: { event, sentAt, data }. Header X-Groundline-Signature: sha256=<HMAC-SHA256 of the body with the webhook's secret>.
-export const EVENTS = ['message.created', 'photo.created', 'report.submitted', 'order.created', 'order.decided', 'shift.created', 'checkin.created'];
+export const EVENTS = ['message.created', 'photo.created', 'report.submitted', 'order.created', 'order.decided', 'task.created', 'task.updated', 'shift.created', 'checkin.created'];
 
 async function sign(secret, body) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);

@@ -4,7 +4,7 @@
 const { $, $$, $h, esc, api, toast, sheet, screen, time, copy } = window.GL;
 const pad = (n) => String(n).padStart(2, '0');
 const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const EVENT_LABELS = { 'message.created': 'New chat message', 'photo.created': 'New site photo', 'report.submitted': 'Daily report submitted', 'order.created': 'New supply order', 'order.decided': 'Order approved or rejected', 'shift.created': 'Crew planned on the schedule', 'checkin.created': 'Someone checked in or out' };
+const EVENT_LABELS = { 'message.created': 'New chat message', 'photo.created': 'New site photo', 'report.submitted': 'Daily report submitted', 'order.created': 'New supply order', 'order.decided': 'Order approved or rejected', 'task.created': 'New task created', 'task.updated': 'Task updated or completed', 'shift.created': 'Crew planned on the schedule', 'checkin.created': 'Someone checked in or out' };
 
 async function render() {
   screen('reports', 'Exports and connections', '<a class="chip" href="#/admin/reports" style="text-decoration:none">Reports</a>');
@@ -13,7 +13,7 @@ async function render() {
   view.innerHTML = `<div class="pad">
     <h2 class="h2">Download for Excel or Google Sheets</h2>
     <div class="row2"><div><label class="f" for="xf">From</label><input class="in" type="date" id="xf" value="${from}"></div><div><label class="f" for="xt">To</label><input class="in" type="date" id="xt" value="${to}"></div></div>
-    <div class="acts" style="margin-top:12px">${[['reports', 'Daily reports'], ['timesheet', 'Timesheet from the schedule (for payroll)'], ['photos', 'Site photos with locations'], ['orders', 'Supply orders with prices (for accounting)']]
+    <div class="acts" style="margin-top:12px">${[['reports', 'Daily reports'], ['timesheet', 'Timesheet from the schedule (for payroll)'], ['photos', 'Site photos with locations'], ['orders', 'Supply orders with prices (for accounting)'], ['tasks', 'Tasks with status and delay']]
       .map(([k, l]) => `<a class="btn ghost" data-x="${k}" href="#">${l}</a>`).join('')}</div>
 
     <h2 class="h2" style="margin-top:28px">Send updates to other apps</h2>
@@ -50,7 +50,8 @@ ${o}/api/photos/map?days=30                    located photos of every project
 ${o}/api/jobs/{id}/reports?date=YYYY-MM-DD     daily reports
 ${o}/api/schedule?from=YYYY-MM-DD&to=YYYY-MM-DD  crew schedule (up to 2 months)
 ${o}/api/orders?status=approved                supply orders
-${o}/api/export/{reports|timesheet|photos|orders}.csv?from=YYYY-MM-DD&to=YYYY-MM-DD
+${o}/api/jobs/{id}/tasks                       the project's tasks
+${o}/api/export/{reports|timesheet|photos|orders|tasks}.csv?from=YYYY-MM-DD&to=YYYY-MM-DD
 
 Webhooks POST JSON { event, sentAt, data } with the header
 X-Groundline-Signature: sha256=<HMAC-SHA256 of the raw body, keyed with the webhook's signing secret>.

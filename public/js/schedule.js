@@ -1,8 +1,10 @@
-// Crew schedule. Admins plan who works on which project each day; everyone else sees their week.
+// Crew schedule with day, week, month and year views. Admins plan who works on which project each day;
+// everyone else sees their own days and who else is on their projects.
 (() => {
 'use strict';
-const { $, $$, $h, esc, api, toast, sheet, screen } = window.GL;
+const { $, $$, $h, esc, api, toast, sheet, screen, go } = window.GL;
 
+const VIEWS = ['day', 'week', 'month', 'year'];
 const pad = (n) => String(n).padStart(2, '0');
 const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const parse = (s) => new Date(`${s}T12:00:00`);
@@ -10,67 +12,146 @@ const plus = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return 
 const monday = (s) => { const d = parse(s); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return iso(d); };
 const label = (s, o = { weekday: 'short', month: 'short', day: 'numeric' }) => parse(s).toLocaleDateString([], o);
 const hours = (x) => (x.start || x.end ? `${x.start || '?'}–${x.end || '?'}` : '');
+const monthStart = (s) => `${s.slice(0, 7)}-01`;
+const monthEnd = (s) => { const d = parse(monthStart(s)); d.setMonth(d.getMonth() + 1); d.setDate(0); return iso(d); };
+const addMonth = (s, n) => { const d = parse(monthStart(s)); d.setMonth(d.getMonth() + n); return iso(d); };
 
 GL.addNav({ key: 'schedule', label: 'My week', adminLabel: 'Schedule', href: '#/schedule', adminAt: 2,
   icon: '<path d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2zM5 9h14v11H5zm2 2v3h3v-3z"/>' });
 
-async function renderSchedule(week) {
+// The API serves up to two months per call, so a year comes in windows.
+async function fetchShifts(from, to) {
+  const windows = [];
+  for (let a = from; a <= to; a = plus(plus(a, 61), 1)) windows.push([a, plus(a, 61) <= to ? plus(a, 61) : to]);
+  if (!windows.length) windows.push([from, to]);
+  const parts = await Promise.all(windows.map(([a, b]) => api(`/api/schedule?from=${a}&to=${b}`).then((r) => r.shifts)));
+  return parts.flat();
+}
+
+const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+async function renderSchedule(view = 'week', d) {
   const admin = GL.isAdmin();
-  const start = monday(week || iso(new Date())), end = plus(start, 6), today = iso(new Date());
+  const today = iso(new Date());
+  view = VIEWS.includes(view) ? view : 'week';
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : today;
+  let start, end, title, prev, next, prevAlt, nextAlt;
+  if (view === 'day') {
+    start = end = date; prev = next = null;
+    title = label(date, { weekday: 'long', month: 'long', day: 'numeric' });
+    prevAlt = `#/schedule/day/${plus(date, -1)}`; nextAlt = `#/schedule/day/${plus(date, 1)}`;
+  } else if (view === 'week') {
+    start = monday(date); end = plus(start, 6);
+    title = `${label(start, { month: 'short', day: 'numeric' })} – ${label(end, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+    prevAlt = `#/schedule/week/${plus(start, -7)}`; nextAlt = `#/schedule/week/${plus(start, 7)}`;
+  } else if (view === 'month') {
+    start = monthStart(date); end = monthEnd(date);
+    title = parse(start).toLocaleDateString([], { month: 'long', year: 'numeric' });
+    prevAlt = `#/schedule/month/${addMonth(date, -1)}`; nextAlt = `#/schedule/month/${addMonth(date, 1)}`;
+  } else {
+    start = `${date.slice(0, 4)}-01-01`; end = `${date.slice(0, 4)}-12-31`;
+    title = date.slice(0, 4);
+    prevAlt = `#/schedule/year/${Number(date.slice(0, 4)) - 1}-01-01`; nextAlt = `#/schedule/year/${Number(date.slice(0, 4)) + 1}-01-01`;
+  }
   screen('schedule', admin ? 'Schedule' : 'My week');
-  const view = $('#view');
-  view.innerHTML = `<div class="weekbar"><a class="ib dark" href="#/schedule/${plus(start, -7)}" aria-label="Previous week">&#8249;</a>
-    <div><b>${esc(label(start, { month: 'short', day: 'numeric' }))} – ${esc(label(end, { month: 'short', day: 'numeric' }))}</b>${start !== monday(today) ? `<a class="link" href="#/schedule" style="padding:0 0 0 10px;min-height:0">This week</a>` : ''}</div>
-    <a class="ib dark" href="#/schedule/${plus(start, 7)}" aria-label="Next week">&#8250;</a></div>
+  const viewEl = $('#view');
+  const keepDate = (v) => (v === 'day' ? date : v === 'month' ? monthStart(date) : v === 'year' ? `${date.slice(0, 4)}-01-01` : monday(date));
+  const anchor = (v) => (v === 'day' ? today : v === 'month' ? monthStart(today) : v === 'year' ? `${today.slice(0, 4)}-01-01` : monday(today));
+  viewEl.innerHTML = `<div class="weekbar"><a class="ib dark" href="${prevAlt}" aria-label="Previous">&#8249;</a>
+      <div><b>${esc(title)}</b>${start !== anchor(view) ? `<a class="link" href="#/schedule/${view === 'week' ? '' : view + '/'}${anchor(view)}" style="padding:0 0 0 10px;min-height:0">Today</a>` : ''}</div>
+      <a class="ib dark" href="${nextAlt}" aria-label="Next">&#8250;</a></div>
+    <div class="tabs" role="tablist" aria-label="Calendar view">${VIEWS.map((v) => `<button role="tab" aria-selected="${v === view}" data-v="${v}" data-d="${keepDate(v)}">${v[0].toUpperCase() + v.slice(1)}</button>`).join('')}</div>
     <div class="pad" id="sched"><p class="empty">Loading the schedule</p></div>`;
+  $$('[data-v]').forEach((b) => b.onclick = () => go(`#/schedule/${b.dataset.v === 'week' ? '' : b.dataset.v + '/'}${b.dataset.d}`));
   let shifts, people = [], projects = [];
   try {
     [shifts, people, projects] = await Promise.all([
-      api(`/api/schedule?from=${start}&to=${end}`).then((d) => d.shifts),
-      admin ? api('/api/admin/users').then((d) => d.users.filter((u) => !u.disabled)) : [],
+      fetchShifts(start, end),
+      admin ? api('/api/admin/users').then((r) => r.users.filter((u) => !u.disabled)) : [],
       admin ? GL.jobs() : [],
     ]);
   } catch (e) { $h('#sched').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const box = $('#sched'); if (!box) return;
-  const reload = () => renderSchedule(start);
-  const days = [...Array(7)].map((_, i) => plus(start, i));
+  const reload = () => renderSchedule(view, view === 'year' ? `${date.slice(0, 4)}-01-01` : view === 'month' ? monthStart(date) : date);
   const me = GL.me();
+  const byDate = new Map();
+  for (const s of shifts) { if (!byDate.has(s.date)) byDate.set(s.date, []); byDate.get(s.date).push(s); }
 
-  if (!admin) {
-    box.innerHTML = days.map((d) => {
-      const mine = shifts.filter((s) => s.date === d && s.user.id === me.id);
-      return `<div class="card day ${d === today ? 'today' : ''}"><div class="row"><b>${esc(label(d, { weekday: 'long', month: 'short', day: 'numeric' }))}</b>${d === today ? '<span class="pill pending">Today</span>' : ''}</div>
-        ${mine.length ? mine.map((s) => {
-          const crew = shifts.filter((o) => o.date === d && o.job.id === s.job.id && o.user.id !== me.id).map((o) => o.user.name);
-          return `<a class="shift" href="#/project/${s.job.id}/chat"><b>${esc(s.job.name)}</b>${hours(s) ? ` <span class="num">${esc(hours(s))}</span>` : ''}
-            ${s.job.address ? `<div class="muted">${esc(s.job.address)}</div>` : ''}${s.note ? `<div>${esc(s.note)}</div>` : ''}${crew.length ? `<div class="muted">With ${esc(crew.join(', '))}</div>` : ''}</a>`;
-        }).join('') : '<p class="muted" style="margin:4px 0 0">Not scheduled</p>'}</div>`;
-    }).join('');
+  // ---------- shared day cards ----------
+  const memberDay = (d) => {
+    const mine = (byDate.get(d) || []).filter((s) => s.user.id === me.id);
+    return `<div class="card day ${d === today ? 'today' : ''}"><div class="row"><b>${esc(label(d, { weekday: 'long', month: 'short', day: 'numeric' }))}</b>${d === today ? '<span class="pill pending">Today</span>' : ''}</div>
+      ${mine.length ? mine.map((s) => {
+        const crew = (byDate.get(d) || []).filter((o) => o.job.id === s.job.id && o.user.id !== me.id).map((o) => o.user.name);
+        return `<a class="shift" href="#/project/${s.job.id}/chat"><b>${esc(s.job.name)}</b>${hours(s) ? ` <span class="num">${esc(hours(s))}</span>` : ''}
+          ${s.job.address ? `<div class="muted">${esc(s.job.address)}</div>` : ''}${s.note ? `<div>${esc(s.note)}</div>` : ''}${crew.length ? `<div class="muted">With ${esc(crew.join(', '))}</div>` : ''}</a>`;
+      }).join('') : '<p class="muted" style="margin:4px 0 0">Not scheduled</p>'}</div>`;
+  };
+  const adminDay = (d) => {
+    const list = byDate.get(d) || [];
+    const byJob = new Map(); for (const s of list) { if (!byJob.has(s.job.id)) byJob.set(s.job.id, []); byJob.get(s.job.id).push(s); }
+    const booked = new Set(list.map((s) => s.user.id));
+    const free = people.filter((p) => !booked.has(p.id));
+    return `<div class="card day ${d === today ? 'today' : ''}"><div class="row"><b>${esc(label(d, { weekday: 'long', month: 'short', day: 'numeric' }))}</b><button class="link" data-addday="${d}" style="padding:0;min-height:32px">+ Add</button></div>
+      ${[...byJob.values()].map((g) => `<div class="jobgroup"><div class="jn">${esc(g[0].job.name)}</div><div class="chips">${g.map((s) => `<button class="chipb" data-shift="${s.id}">${esc(s.user.name)}${hours(s) ? ` <span>${esc(hours(s))}</span>` : ''}</button>`).join('')}</div></div>`).join('') || '<p class="muted" style="margin:4px 0">Nobody planned</p>'}
+      ${list.length && free.length ? `<p class="muted" style="margin:6px 0 0">Not planned: ${esc(free.map((p) => p.name).join(', '))}</p>` : ''}</div>`;
+  };
+
+  if (view === 'day') {
+    box.innerHTML = (admin ? `<div class="row2" style="margin-bottom:12px"><button class="btn sm" id="sadd">Plan crew</button></div>` : '') + (admin ? adminDay(start) : memberDay(start));
+    if (admin) {
+      $('#sadd').onclick = () => planSheet({ days: [start], people, projects, shifts, preset: [start], reload: () => renderSchedule('day', start) });
+      $$('[data-addday]').forEach((b) => b.onclick = () => planSheet({ days: [start], people, projects, shifts, preset: [b.dataset.addday], reload: () => renderSchedule('day', start) }));
+      $$('[data-shift]').forEach((b) => b.onclick = () => editShift(shifts.find((s) => s.id === Number(b.dataset.shift)), projects, reload));
+    }
     return;
   }
 
-  const booked = (d) => new Set(shifts.filter((s) => s.date === d).map((s) => s.user.id));
-  box.innerHTML = `<div class="row2" style="margin-bottom:12px"><button class="btn sm" id="sadd">Plan crew</button><button class="btn sm alt" id="scopy">Copy last week</button></div>
-    ${days.map((d) => {
-      const list = shifts.filter((s) => s.date === d);
-      const byJob = new Map(); for (const s of list) { if (!byJob.has(s.job.id)) byJob.set(s.job.id, []); byJob.get(s.job.id).push(s); }
-      const free = people.filter((p) => !booked(d).has(p.id));
-      return `<div class="card day ${d === today ? 'today' : ''}"><div class="row"><b>${esc(label(d, { weekday: 'long', month: 'short', day: 'numeric' }))}</b><button class="link" data-addday="${d}" style="padding:0;min-height:32px">+ Add</button></div>
-        ${[...byJob.values()].map((g) => `<div class="jobgroup"><div class="jn">${esc(g[0].job.name)}</div><div class="chips">${g.map((s) => `<button class="chipb" data-shift="${s.id}">${esc(s.user.name)}${hours(s) ? ` <span>${esc(hours(s))}</span>` : ''}</button>`).join('')}</div></div>`).join('') || '<p class="muted" style="margin:4px 0">Nobody planned</p>'}
-        ${list.length && free.length ? `<p class="muted" style="margin:6px 0 0">Not planned: ${esc(free.map((p) => p.name).join(', '))}</p>` : ''}</div>`;
-    }).join('')}
-    <button class="btn ghost" id="sshare">Send this week to the crew</button>`;
+  if (view === 'week') {
+    const days = [...Array(7)].map((_, i) => plus(start, i));
+    if (!admin) { box.innerHTML = days.map(memberDay).join(''); return; }
+    box.innerHTML = `<div class="row2" style="margin-bottom:12px"><button class="btn sm" id="sadd">Plan crew</button><button class="btn sm alt" id="scopy">Copy last week</button></div>
+      ${days.map(adminDay).join('')}
+      <button class="btn ghost" id="sshare">Send this week to the crew</button>`;
+    $('#sadd').onclick = () => planSheet({ start, days, people, projects, shifts, preset: [], reload });
+    $$('[data-addday]').forEach((b) => b.onclick = () => planSheet({ start, days, people, projects, shifts, preset: [b.dataset.addday], reload }));
+    $$('[data-shift]').forEach((b) => b.onclick = () => editShift(shifts.find((s) => s.id === Number(b.dataset.shift)), projects, reload));
+    $('#scopy').onclick = async (e) => {
+      e.currentTarget.disabled = true;
+      try { const r = await api('/api/schedule/copy-week', { method: 'POST', body: { from: plus(start, -7), to: start } }); toast(r.copied ? `Copied ${r.copied} day${r.copied === 1 ? '' : 's'} from last week` : 'Nothing new to copy from last week'); reload(); }
+      catch (er) { toast(er.message); e.currentTarget.disabled = false; }
+    };
+    $('#sshare').onclick = () => shareWeek(start, days, shifts);
+    return;
+  }
 
-  $('#sadd').onclick = () => planSheet({ start, days, people, projects, shifts, preset: [], reload });
-  $$('[data-addday]').forEach((b) => b.onclick = () => planSheet({ start, days, people, projects, shifts, preset: [b.dataset.addday], reload }));
-  $$('[data-shift]').forEach((b) => b.onclick = () => editShift(shifts.find((s) => s.id === Number(b.dataset.shift)), projects, reload));
-  $('#scopy').onclick = async (e) => {
-    e.currentTarget.disabled = true;
-    try { const r = await api('/api/schedule/copy-week', { method: 'POST', body: { from: plus(start, -7), to: start } }); toast(r.copied ? `Copied ${r.copied} day${r.copied === 1 ? '' : 's'} from last week` : 'Nothing new to copy from last week'); reload(); }
-    catch (er) { toast(er.message); e.currentTarget.disabled = false; }
+  // ---------- month and year grids: tap a day to open it ----------
+  const grid = (from, to, mini = false) => {
+    const first = monday(from), last = plus(monday(to), 6);
+    const days = [];
+    for (let d = first; d <= last; d = plus(d, 1)) days.push(d);
+    const out = days.map((d) => {
+      const list = byDate.get(d) || [];
+      const n = admin ? list.length : list.filter((s) => s.user.id === me.id).length;
+      const outside = d < from || d > to;
+      if (mini) return `<button class="mcell ${outside ? 'out' : ''} ${d === today ? 'today' : ''}" data-day="${d}" aria-label="${esc(label(d, { month: 'short', day: 'numeric' }))}${n ? `, ${n} on the schedule` : ''}"><span>${parse(d).getDate()}</span>${n ? '<i></i>' : ''}</button>`;
+      return `<button class="calcell ${outside ? 'out' : ''} ${d === today ? 'today' : ''}" data-day="${d}"><span class="calnum">${parse(d).getDate()}</span>${n ? `<span class="calcount">${n}</span>` : ''}</button>`;
+    }).join('');
+    return `<div class="cal ${mini ? 'mini' : ''}">${DOW.map((w) => `<div class="hd">${w}</div>`).join('')}${out}</div>`;
   };
-  $('#sshare').onclick = () => shareWeek(start, days, shifts);
+  if (view === 'month') {
+    box.innerHTML = `<p class="muted" style="margin:0 0 8px">${admin ? 'People planned each day. Tap a day to see and plan it.' : 'Your days. Tap a day for the details.'}</p>${grid(start, end)}`;
+  } else {
+    const months = [...Array(12)].map((_, i) => {
+      const m = `${date.slice(0, 4)}-${pad(i + 1)}-01`;
+      return `<div class="ymonth"><b>${parse(m).toLocaleDateString([], { month: 'long' })}</b>${grid(monthStart(m), monthEnd(m), true)}</div>`;
+    }).join('');
+    box.innerHTML = `<p class="muted" style="margin:0 0 8px">A dot marks a day with someone on the schedule. Tap a day to open it.</p><div class="ycal">${months}</div>`;
+  }
+  $$('[data-day]').forEach((b) => b.onclick = () => go(`#/schedule/day/${b.dataset.day}`));
 }
+
+GL.addRoute(/^#\/schedule(?:\/(day|week|month|year))?(?:\/(\d{4}-\d{2}-\d{2}))?$/, (view, date) => renderSchedule(view || 'week', date));
 
 function planSheet({ days, people, projects, shifts, preset, reload }) {
   if (!projects.length) return toast('Create a project first.');
@@ -122,6 +203,4 @@ function shareWeek(start, days, shifts) {
     <div class="acts"><a class="btn" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">Send on WhatsApp</a><button class="btn alt" type="button" id="wcopy">Copy text</button></div>`);
   $('#wcopy', s).onclick = () => GL.copy(text);
 }
-
-GL.addRoute(/^#\/schedule(?:\/(\d{4}-\d{2}-\d{2}))?$/, renderSchedule);
 })();
